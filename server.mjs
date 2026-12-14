@@ -143,7 +143,9 @@ async function ensureProvider() {
     };
   }
   for (const {store} of PROVIDER_SLOTS) p.slots[store].fixture_binding ??= `sim-${randomUUID()}`;
+  for (const {store} of PROVIDER_SLOTS) p.slots[store].binding ??= { address: `sim://accounts.botkeep.invalid/${store}-${randomUUID().slice(0,8)}`, updated_at: null };
   p.site_host ??= { trial_days: TRIAL_DAYS, started_at: new Date(Date.now()-25*86400000).toISOString(), usage: {ram: 91, disk: 42} };
+  p.site_host.binding ??= { address: `sim://accounts.botkeep.invalid/site-host-${randomUUID().slice(0,8)}`, updated_at: null };
   for (const cid of Object.keys(COMPANIES)) p.site_origins[cid] ??= SITE_ORIGINS[0];
   await writeProvider(p);
 }
@@ -525,9 +527,22 @@ async function checkpointSlot(slot) {
   return { checkpoint_id: id };
 }
 
-async function replaceSlot(slot, useFixture) {
+// A binding address is the operator-editable, non-secret mapping label for a
+// slot. Only sim:// lab values are accepted: no keys, passwords, or real URLs.
+const BINDING_PATTERN = /^sim:\/\/[a-z0-9][a-z0-9.-]{0,62}\/[a-z0-9][a-z0-9-]{2,38}$/;
+function validateBindingAddress(input, current) {
+  const address = String(input ?? '').trim();
+  if (!BINDING_PATTERN.test(address)) throw error(400, 'عنوان الربط يجب أن يكون تجريبياً بالشكل sim://مضيف/اسم');
+  if (address === current) throw error(400, 'العنوان الجديد يطابق الحالي');
+  return address;
+}
+
+async function replaceSlot(slot, useFixture, newAddress) {
   const p = await readProvider();
   const s = p.slots[slot];
+  // Reject a bad replacement address before anything is staged, so a failed
+  // edit can never disturb the live mapping.
+  if (newAddress != null) newAddress = validateBindingAddress(newAddress, s.binding?.address);
   const meta = s.checkpoints.at(-1);
   if (!meta && !useFixture) throw error(409, 'لا توجد نقطة حفظ لهذا المخزن');
   const file = useFixture ? path.join(ROOT, 'fixtures', 'checkpoints', `${slot}.json`) : path.join(checkpointsDir(slot), `${meta.id}.json`);
@@ -547,10 +562,10 @@ async function replaceSlot(slot, useFixture) {
     await atomicJson(dbFile(cid, slot, next), snap.tenants[cid]);
     if (!isDeepStrictEqual(await dbRead(cid, slot, next), snap.tenants[cid])) throw error(409, 'تعذر التحقق من البيانات');
   }
-  const run = { slot, generation: next, checkpoint_id: snap.checkpoint_id, source: useFixture ? 'versioned-fixture' : 'local', finished_at: new Date().toISOString() };
+  const run = { slot, generation: next, checkpoint_id: snap.checkpoint_id, source: useFixture ? 'versioned-fixture' : 'local', ...(newAddress ? { binding_address: newAddress } : {}), finished_at: new Date().toISOString() };
   await withLock('provider', async () => {
     const current = await readProvider();
-    Object.assign(current.slots[slot], { generation: next, fixture_binding: replacementBinding, replaced_at: run.finished_at, resumed_from: snap.checkpoint_id, started_at: run.finished_at, usage: { ram: 12, disk: 8 } });
+    Object.assign(current.slots[slot], { generation: next, fixture_binding: replacementBinding, binding: { address: newAddress ?? current.slots[slot].binding?.address, updated_at: newAddress ? run.finished_at : current.slots[slot].binding?.updated_at ?? null }, replaced_at: run.finished_at, resumed_from: snap.checkpoint_id, started_at: run.finished_at, usage: { ram: 12, disk: 8 } });
     current.swaps = [run, ...current.swaps].slice(0,20);
     await writeProvider(current);
   });
@@ -568,6 +583,26 @@ async function switchSiteOrigin(cid) {
   p.site_origins[cid] = next;
   await writeProvider(p);
   return { from: current, to: next, url: `/sites/${cid}/` };
+}
+
+// Replace the simulated web-host account binding. The four database slot
+// mappings, generations, origins and the site's local address stay untouched.
+async function replaceSiteHostBinding(input) {
+  const p = await readProvider();
+  const address = validateBindingAddress(input, p.site_host.binding?.address);
+  // Verify every active tenant site is servable before the mapping moves.
+  const reg = await readRegistry();
+  for (const cid of Object.keys(reg.accounts).filter((id) => COMPANIES[id])) await fs.access(siteFile(cid, currentOriginIndex(p, cid)));
+  const run = { slot: 'site-host', binding_address: address, finished_at: new Date().toISOString() };
+  await withLock('provider', async () => {
+    const current = await readProvider();
+    current.site_host.binding = { address, updated_at: run.finished_at };
+    current.site_host.started_at = run.finished_at;
+    current.site_host.usage = { ram: 9, disk: 5 };
+    current.swaps = [run, ...current.swaps].slice(0, 20);
+    await writeProvider(current);
+  });
+  return run;
 }
 
 async function currentOrigin(cid) {
@@ -728,6 +763,7 @@ function pageShell(title, body) {
   .overview{max-width:1180px;margin:auto;grid-template-columns:1.15fr 1fr}.overview .card:first-child{grid-row:span 2}
   .full{grid-column:1/-1}.table-scroll{overflow:auto}.actions form{display:inline-block;margin:3px} .card{min-width:0}.sub,.note{line-height:1.65}.note{color:#9aa5b8}
   input{padding:8px 10px;background:#0b0e13;color:#eef1f6;border:1px solid #3b465c;border-radius:8px;font:inherit;max-width:100%} label{color:#c6cdda;line-height:2}
+  .binding-form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.binding-form input{min-width:230px;flex:1;font-family:ui-monospace,Consolas,monospace;font-size:12px;direction:ltr;text-align:left}
   @media (max-width:720px){header,main,.tabs{padding-right:12px;padding-left:12px}main,.overview{grid-template-columns:minmax(0,1fr)}.card{padding:14px}.overview .card:first-child{grid-row:auto} .table-scroll table{min-width:550px} th,td{overflow-wrap:anywhere}.badge{white-space:nowrap;padding-inline:6px}}
 </style></head><body>
 <div class="banner">نموذج محلي تجريبي — الشركات والخدمات وهمية، وخط الأنابيب محاكاة على هذا الجهاز فقط: لا توفير خوادم حقيقي ولا بيانات حقيقية.</div>
@@ -805,7 +841,7 @@ async function infrastructureStatus() {
 async function renderInfrastructure() {
   const provider = await readProvider();
   const rows = infrastructureSlots.map(([id,label]) => `<tr><td>${esc(label)}</td><td><code>${id}</code></td><td>${id === 'site-host' ? 'عنوان الموقع المحلي ← مصدر العرض' : `الموزّع ← جزء واحد لكل سجل · الجيل ${toArNum(provider.slots[id].generation)} · ${provider.slots[id].resumed_from ? 'استُبدل الربط المحاكى' : 'ربط محلي محاكى'}`}</td></tr>`).join('');
-  return pageShell('حالة البنية التحتية', `${headerHtml()}<main>${providerPlaceholdersCard(await infrastructureStatus(),true)}
+  return pageShell('حالة البنية التحتية', `${headerHtml()}<main>${bindingMapCard(provider)}${providerPlaceholdersCard(await infrastructureStatus(),true)}
     <section class="card full"><h2>كيف ترتبط الخانات داخل التطبيق؟</h2>
       <p class="sub">عنوان الموقع ← قارئ التطبيق والموزّع ← أربع حصص بيانات. القارئ يجمع النتائج ويستخدم كاش الشركة. قواعد البيانات لا تتصل ببعضها مباشرة.</p>
       <table><thead><tr><th>الخانة</th><th>معرّف ثابت (غير سرّي)</th><th>الربط في المحاكاة</th></tr></thead><tbody>${rows}</tbody></table>
@@ -813,12 +849,35 @@ async function renderInfrastructure() {
     </section></main>`);
 }
 
+// Editable simulated connection map: one synthetic, non-secret address per
+// slot. Database edits go through the verified restore flow before the new
+// address activates; the web-host edit never touches database mappings.
+function bindingMapCard(p) {
+  const rows = infrastructureSlots.map(([id, label]) => {
+    const s = id === 'site-host' ? p.site_host : p.slots[id];
+    const b = s.binding ?? { address: '', updated_at: null };
+    const e = slotExpiry(s);
+    const action = id === 'site-host' ? '/provider/site-host/binding' : `/provider/slots/${id}/binding`;
+    const state = e.expired
+      ? '<span class="badge badge-crit">منتهي</span>'
+      : '<span class="badge badge-ok">مهيأ</span>';
+    return `<tr><td>${esc(label)}</td><td><code>${id}</code></td>
+      <td><form method="post" action="${action}" class="binding-form"><input name="address" dir="ltr" spellcheck="false" autocomplete="off" maxlength="100" value="${esc(b.address)}" required><button class="btn btn-alt btn-sm" type="submit">استبدال</button></form></td>
+      <td>${state}${id === 'site-host' ? '' : ` <span class="badge">الجيل ${toArNum(s.generation)}</span>`}</td>
+      <td>${b.updated_at ? esc(new Date(b.updated_at).toLocaleString('ar')) : 'لم يُستبدل'}</td></tr>`;
+  }).join('');
+  return `<section class="card full"><h2>خريطة الربط المحاكاة</h2>
+    <div class="sub">عنوان تجريبي غير سرّي يربط كل خانة بحسابها المحاكى. استبدال قاعدة بيانات: تُسترجع آخر نقطة حفظ في جيل جديد ويُتحقق منها قبل تفعيل العنوان الجديد، والفشل يبقي العنوان السابق. استبدال استضافة الموقع لا يغيّر روابط قواعد البيانات الأربع ولا عنوان الموقع.</div>
+    <div class="table-scroll"><table><thead><tr><th>الخانة</th><th>المعرّف الثابت</th><th>عنوان الربط (تجريبي)</th><th>الحالة</th><th>آخر استبدال</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="note">لا تُقبل إلا قيم <code dir="ltr">sim://</code> الوهمية؛ لا مفاتيح ولا كلمات سر ولا اتصال بالمزوّد. GitHub يحفظ نقاط الحفظ المضغوطة لبيانات الشركات فقط، لا عناوين الربط ولا الرموز.</p></section>`;
+}
+
 function providerPlaceholdersCard(slots, details=false) {
   const rows = slots.map(s => `<tr><td>${esc(s.label)}</td><td><span class="badge badge-off">${esc(s.status)}</span></td><td>${esc(s.account ?? 'غير معيّن')}</td>${details ? `<td>${esc(s.link ?? 'لا يوجد')}</td><td>${s.expiry ? `${esc(s.expiry.slice(0,10))} · ${toArNum(s.left)} يوم` : 'غير معروف'}</td>` : ''}</tr>`).join('');
   return `<section class="card ${details ? 'full' : ''}"><div class="row-between"><h2>أماكن حسابات المزوّد (Botkeep)</h2>${details ? '' : '<a class="link-btn" href="/infrastructure">حالة الحسابات</a>'}</div>
     <div class="sub">حسابات البنية التحتية الخاصة بنا، منفصلة عن الشركات المستضافة. لا توجد بيانات دخول محفوظة ولا اتصال فعلي بالمزوّد.</div>
     <table><thead><tr><th>الخانة</th><th>الحالة</th><th>الحساب المعيّن</th>${details ? '<th>الرابط</th><th>الانتهاء والمتبقي</th>' : ''}</tr></thead><tbody>${rows}</tbody></table>
-    <p class="note">${details ? 'صفحة للقراءة فقط. التنبيهات التجريبية منفصلة ولا تعني وجود اشتراك نشط.' : 'خمس خانات: واحدة لاستضافة المواقع وأربع لقواعد البيانات.'}</p></section>`;
+    <p class="note">${details ? 'تعيينات المزوّد للعرض فقط وتبقى غير متصلة. التنبيهات التجريبية منفصلة ولا تعني وجود اشتراك نشط.' : 'خمس خانات: واحدة لاستضافة المواقع وأربع لقواعد البيانات.'}</p></section>`;
 }
 
 function dataPathCard(active, m) {
@@ -873,7 +932,7 @@ async function renderDashboard(activeId) {
   const p = await readProvider();
   const slots = await infrastructureStatus();
   const active = COMPANIES[activeId] ?? Object.values(COMPANIES)[0];
-  if (!active) return pageShell('مختبر الاستضافة', `${headerHtml()}<main class="overview">${providerPlaceholdersCard(slots)}${addCompanyCard()}${alertsCard(p)}</main>`);
+  if (!active) return pageShell('مختبر الاستضافة', `${headerHtml()}<main class="overview">${providerPlaceholdersCard(slots)}${bindingMapCard(p)}${addCompanyCard()}${alertsCard(p)}</main>`);
   const backups = await listBackups(active.id);
   const services = await getServices(active.id);
   const reg = await readRegistry();
@@ -927,6 +986,7 @@ ${tabsHtml(active.id)}
     <li><span class="mark">٤</span><span>توزيع السجلات على أربعة مخازن وجمعها في صفحة واحدة.</span></li></ol>
     <div class="actions"><form method="post" action="/scaling/${active.id}/capacity?tier=${capacityFor(active.id).tier==='base'?'boosted':'base'}"><button class="btn btn-alt btn-sm">تبديل السعة المحاكاة</button></form><form method="post" action="/scaling/${active.id}/replica"><button class="btn btn-sm" ${services.db ? '' : 'disabled'}>تشغيل نسخة القراءة</button></form></div></section>
   ${providerPlaceholdersCard(slots)}
+  ${bindingMapCard(p)}
   ${addCompanyCard()}
   ${alertsCard(p)}
   ${continuityCard(active, p, services.db)}
@@ -1141,6 +1201,25 @@ const server = http.createServer(async (req, res) => {
       if (fixture && process.env.LAB_TEST_FIXTURES !== '1') throw error(404, 'غير موجود');
       const result = await withLock('topology', () => withLock(`slot:${slot}`, () => op === 'replace' ? replaceSlot(slot, fixture) : checkpointSlot(slot)));
       return wantsJson ? json(res, 200, result) : redirect(COMPANIES[account] ? `/?account=${account}` : '/');
+    }
+
+    const bindingAction = url.pathname.match(/^\/provider\/slots\/(store-[1-4])\/binding$/);
+    if (bindingAction && req.method === 'POST') {
+      const [, slot] = bindingAction;
+      const raw = await readBody(req);
+      let data;
+      try { data = (req.headers['content-type'] ?? '').includes('application/json') ? JSON.parse(raw || '{}') : Object.fromEntries(new URLSearchParams(raw)); }
+      catch { throw error(400, 'الطلب غير صالح'); }
+      const result = await withLock('topology', () => withLock(`slot:${slot}`, () => replaceSlot(slot, false, data.address)));
+      return wantsJson ? json(res, 200, result) : redirect('/infrastructure');
+    }
+    if (url.pathname === '/provider/site-host/binding' && req.method === 'POST') {
+      const raw = await readBody(req);
+      let data;
+      try { data = (req.headers['content-type'] ?? '').includes('application/json') ? JSON.parse(raw || '{}') : Object.fromEntries(new URLSearchParams(raw)); }
+      catch { throw error(400, 'الطلب غير صالح'); }
+      const result = await replaceSiteHostBinding(data.address);
+      return wantsJson ? json(res, 200, result) : redirect('/infrastructure');
     }
 
     if (url.pathname === '/' && req.method === 'GET') {

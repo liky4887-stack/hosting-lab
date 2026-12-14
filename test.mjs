@@ -376,6 +376,116 @@ try {
     for (const cid of checkIds) expect(JSON.stringify(JSON.parse(await liveRead(cid,slot,after)))===JSON.stringify(fixture.tenants[cid]),'partition did not restore exact records');
   });
 
+  await check('binding map shows five editable synthetic addresses and hides internal markers', async () => {
+    const p = await readProvider();
+    const page = await (await fetch(`${base}/infrastructure`)).text();
+    for (const id of ['site-host', ...stores]) {
+      const address = id === 'site-host' ? p.site_host.binding.address : p.slots[id].binding.address;
+      expect(/^sim:\/\/accounts\.botkeep\.invalid\//.test(address), `default address for ${id} not synthetic`);
+      expect(page.includes(address), `mapping for ${id} not visible`);
+      expect(page.includes(`action="/provider/${id === 'site-host' ? 'site-host' : `slots/${id}`}/binding"`), `edit form for ${id} missing`);
+    }
+    for (const slot of stores) expect(!page.includes(p.slots[slot].fixture_binding), 'internal binding marker leaked');
+  });
+
+  await check('binding edit rejects non-synthetic or reused addresses without state change', async () => {
+    const state = JSON.stringify(await readProvider());
+    for (const bad of ['https://db.example.com/x', 'sim://host/a b', 'sim://user:pass@host/name', 'sim://host/', 'not-a-url', '']) {
+      const r = await request('/provider/slots/store-2/binding', { address: bad });
+      expect(r.status === 400, `accepted ${JSON.stringify(bad)} with ${r.status}`);
+    }
+    const current = (await readProvider()).slots['store-2'].binding.address;
+    expect((await request('/provider/slots/store-2/binding', { address: current })).status === 400, 'reused current address');
+    expect(JSON.stringify(await readProvider()) === state, 'rejected edit changed state');
+  });
+
+  await check('database binding replacement requires a checkpoint, then switches only that slot after verified restore', async () => {
+    const slot = 'store-2';
+    const before = await readProvider();
+    expect(before.slots[slot].checkpoints.length === 0, 'test slot unexpectedly has checkpoints');
+    expect((await request(`/provider/slots/${slot}/binding`, { address: 'sim://accounts.botkeep.invalid/store-2-new01' })).status === 409, 'activated without checkpoint');
+    expect((await slotOp(slot, 'checkpoint')).ok, 'checkpoint failed');
+    const originals = await Promise.all(checkIds.map((cid) => liveRead(cid, slot, before)));
+    const next = 'sim://accounts.botkeep.invalid/store-2-new01';
+    const r = await request(`/provider/slots/${slot}/binding`, { address: next });
+    expect(r.ok, `binding swap ${r.status}`);
+    const output = await r.json();
+    expect(output.binding_address === next, 'result did not confirm the new address');
+    const after = await readProvider();
+    expect(after.slots[slot].binding.address === next && after.slots[slot].generation === before.slots[slot].generation + 1, 'binding or generation not advanced');
+    expect(after.slots[slot].fixture_binding !== before.slots[slot].fixture_binding, 'old internal marker reused');
+    for (const s of stores.filter((x) => x !== slot)) {
+      expect(after.slots[s].binding.address === before.slots[s].binding.address && after.slots[s].generation === before.slots[s].generation && after.slots[s].fixture_binding === before.slots[s].fixture_binding, `slot ${s} changed`);
+    }
+    expect(after.site_host.binding.address === before.site_host.binding.address, 'site host binding changed during DB swap');
+    expect(JSON.stringify(after.site_origins) === JSON.stringify(before.site_origins), 'site origins changed during DB swap');
+    expect(JSON.stringify((await Promise.all(checkIds.map((cid) => liveRead(cid, slot, after)))).map(records)) === JSON.stringify(originals.map(records)), 'records changed during binding swap');
+  });
+
+  await check('failed restore rolls back the pending binding edit', async () => {
+    const slot = 'store-3';
+    const cp = await slotOp(slot, 'checkpoint');
+    const { checkpoint_id } = await cp.json();
+    const state = JSON.stringify(await readProvider());
+    const file = path.join(DATA, 'checkpoints', slot, `${checkpoint_id}.json`);
+    const invalid = JSON.parse(await fs.readFile(file, 'utf8'));
+    invalid.tenants.madar.collections = { missing: 'x' };
+    await fs.writeFile(file, JSON.stringify(invalid));
+    const r = await request(`/provider/slots/${slot}/binding`, { address: 'sim://accounts.botkeep.invalid/store-3-new99' });
+    expect(!r.ok, `invalid restore activated binding (${r.status})`);
+    const after = await readProvider();
+    expect(JSON.stringify(after) === state, 'failed binding swap changed state');
+    expect(after.slots[slot].binding.address === JSON.parse(state).slots[slot].binding.address, 'binding address changed on failure');
+  });
+
+  await check('an expired database slot keeps its mapping until the binding is replaced after a verified restore', async () => {
+    const slot = 'store-1';
+    const p = await readProvider();
+    p.slots[slot].started_at = new Date(Date.now() - 40 * 86400000).toISOString();
+    await fs.writeFile(path.join(DATA, 'provider.json'), JSON.stringify(p));
+    const before = await readProvider();
+    const map = await (await fetch(`${base}/infrastructure`)).text();
+    expect(map.includes('منتهي'), 'expired state not shown on the map');
+    expect((await slotOp(slot, 'checkpoint')).ok, 'checkpoint failed');
+    const next = 'sim://accounts.botkeep.invalid/store-1-new01';
+    const r = await request(`/provider/slots/${slot}/binding`, { address: next });
+    expect(r.ok, `expired slot swap ${r.status}`);
+    const after = await readProvider();
+    expect(after.slots[slot].binding.address === next, 'binding not replaced');
+    expect(Date.parse(after.slots[slot].started_at) > Date.now() - 60000, 'replacement did not start the new account period');
+    for (const s of stores.filter((x) => x !== slot)) expect(after.slots[s].binding.address === before.slots[s].binding.address, `slot ${s} changed`);
+    const page = await (await fetch(`${base}/sites/nour/`)).text();
+    expect(stores.every((_, i) => page.includes(`استرجاع nour · مخزن ${i + 1}`)), 'site degraded after expired slot swap');
+  });
+
+  await check('site host binding swap keeps all four database mappings and the same site URL', async () => {
+    const before = await readProvider();
+    const url = `${base}/sites/nour/`;
+    const a = await fetch(url);
+    expect(a.ok, 'site down before host swap');
+    const next = 'sim://accounts.botkeep.invalid/site-host-new1';
+    const r = await request('/provider/site-host/binding', { address: next });
+    expect(r.ok, `host swap ${r.status}`);
+    const after = await readProvider();
+    expect(after.site_host.binding.address === next, 'host binding not updated');
+    expect(JSON.stringify(after.slots) === JSON.stringify(before.slots), 'database mappings changed during host swap');
+    expect(JSON.stringify(after.site_origins) === JSON.stringify(before.site_origins), 'site origins changed during host swap');
+    const b = await fetch(url);
+    expect(b.ok && b.headers.get('x-lab-origin') === a.headers.get('x-lab-origin'), 'site URL or origin changed');
+    const map = await (await fetch(`${base}/infrastructure`)).text();
+    expect(map.includes(next), 'new host address not shown on the map');
+  });
+
+  await check('exported company checkpoint carries data, not binding addresses or internal markers', async () => {
+    const p = await readProvider();
+    const r = await fetch(`${base}/checkpoints/nour.json.gz`);
+    expect(r.ok, 'archive download failed');
+    const text = gunzipSync(Buffer.from(await r.arrayBuffer())).toString('utf8');
+    expect(!text.includes('sim://') && !text.includes('fixture_binding') && !text.includes('binding'), 'archive leaked binding metadata');
+    for (const slot of stores) expect(!text.includes(p.slots[slot].fixture_binding) && !text.includes(p.slots[slot].binding.address), 'archive leaked a binding value');
+    expect(!text.includes(p.site_host.binding.address), 'archive leaked the host binding');
+  });
+
   await check('switch one site origin behind an unchanged local URL and persist it across restart', async () => {
     const url=`${base}/sites/nour/`;
     const a=await fetch(url); const b=await fetch(`${base}/sites/madar/`);

@@ -41,6 +41,13 @@
     "replace store-2 independently using checked-in checkpoint",
     "replace store-3 independently using checked-in checkpoint",
     "replace store-4 independently using checked-in checkpoint",
+    "binding map shows five editable synthetic addresses and hides internal markers",
+    "binding edit rejects non-synthetic or reused addresses without state change",
+    "database binding replacement requires a checkpoint, then switches only that slot after verified restore",
+    "failed restore rolls back the pending binding edit",
+    "an expired database slot keeps its mapping until the binding is replaced after a verified restore",
+    "site host binding swap keeps all four database mappings and the same site URL",
+    "exported company checkpoint carries data, not binding addresses or internal markers",
     "switch one site origin behind an unchanged local URL and persist it across restart",
     "monthly partitions stay inside each shard and month reads exclude other months",
     "read replica lags and converges after a primary write without crossing tenants",
@@ -48,7 +55,7 @@
     "tenant configuration rejects a shared repo and invalid branch",
     "two Git data branches keep latest complete compressed checkpoints separate; clean host recovers when old host is offline"
   ],
-  "passed": 35,
+  "passed": 42,
   "failed": 0,
   "note": "All local and synthetic: no external provisioning, no provider accounts, no real data. Pipeline stages are simulated; stores are local JSON files, cache is in-process and volatile; data-path numbers are local measurements on this machine only."
 }
