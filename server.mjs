@@ -12,6 +12,9 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createController } from './controller.mjs';
+import { screens } from './ui/screens.mjs';
+import { renderScreen } from './ui/view.mjs';
+const labCss = await fs.readFile(new URL('./ui/lab.css', import.meta.url), 'utf8');
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.resolve(process.env.LAB_DATA_DIR || path.join(ROOT, 'data'));
@@ -709,84 +712,6 @@ function meter(label, pct) {
   </div>`;
 }
 
-function pageShell(title, body) {
-  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(title)}</title>
-<style>
-  *{box-sizing:border-box}
-  body{margin:0;font-family:'Segoe UI',Tahoma,sans-serif;background:#0b0e13;color:#eef1f6;min-height:100vh}
-  .banner{background:#3a2b12;color:#f2c879;text-align:center;padding:9px 16px;font-size:13px;border-bottom:1px solid #54411f}
-  header{display:flex;align-items:center;justify-content:space-between;padding:18px 28px;border-bottom:1px solid #1c2230}
-  .brand{display:flex;align-items:center;gap:12px;font-size:20px;font-weight:700}
-  .brand a{color:inherit;text-decoration:none;display:flex;align-items:center;gap:12px}
-  .logo{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,#4f7cf7,#9a5cf5);display:flex;align-items:center;justify-content:center;font-size:17px}
-  .plan{font-size:12px;color:#8a93a5;border:1px solid #262e3f;border-radius:999px;padding:5px 13px}
-  .tabs{display:flex;gap:10px;padding:18px 28px 0;flex-wrap:wrap}
-  .tab{display:flex;align-items:center;gap:8px;padding:10px 16px;border:1px solid #232b3b;border-radius:12px;color:#c6cdDA;text-decoration:none;font-size:14px;background:#12161f}
-  .tab-active{border-color:#4f7cf7;background:#18203a;color:#fff}
-  .dot{width:9px;height:9px;border-radius:50%}
-  main{padding:22px 28px 40px;display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
-  .card{background:#12161f;border:1px solid #1f2635;border-radius:16px;padding:20px}
-  .card h2{margin:0 0 4px;font-size:16px}
-  .sub{color:#8a93a5;font-size:12.5px;margin-bottom:16px}
-  .status{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:#7fd99a;background:#12271b;border:1px solid #1d4030;padding:5px 12px;border-radius:999px}
-  .status::before{content:'';width:8px;height:8px;border-radius:50%;background:#3fce7a}
-  .kv{display:flex;justify-content:space-between;font-size:13.5px;padding:9px 0;border-bottom:1px dashed #222b3c;color:#c6cdda;gap:10px}
-  .kv:last-child{border-bottom:none}
-  .kv span:first-child{color:#8a93a5;flex-shrink:0}
-  .link-btn{display:inline-block;background:#4f7cf7;color:#fff;text-decoration:none;padding:8px 14px;border-radius:10px;font-size:13px}
-  .meter{margin-bottom:12px}
-  .meter-head{display:flex;justify-content:space-between;font-size:12.5px;color:#aab3c2;margin-bottom:6px}
-  .meter-bar{height:8px;background:#1b2231;border-radius:99px;overflow:hidden}
-  .meter-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#4f7cf7,#9a5cf5)}
-  table{width:100%;border-collapse:collapse;font-size:13px}
-  th{color:#8a93a5;font-weight:600;text-align:right;padding:8px 6px;border-bottom:1px solid #222b3c;font-size:12px}
-  td{padding:9px 6px;border-bottom:1px solid #1a2130;color:#d5dae5;vertical-align:middle}
-  .badge{background:#18203a;color:#9db4f5;border:1px solid #2a3a66;border-radius:999px;padding:3px 10px;font-size:11.5px;white-space:nowrap}
-  .badge-ok{color:#7fd99a;background:#12271b;border-color:#1d4030}
-  .badge-off{color:#a8b0bd;background:#181d28;border:1px solid #2a3140;border-radius:999px;padding:3px 10px;font-size:11.5px;white-space:nowrap}
-  .badge-warn{color:#f2c879;background:#3a2b12;border:1px solid #54411f;border-radius:999px;padding:3px 10px;font-size:11.5px;white-space:nowrap}
-  .badge-crit{color:#f59a9a;background:#3a1618;border:1px solid #5c2225;border-radius:999px;padding:3px 10px;font-size:11.5px;white-space:nowrap}
-  .btn-sm{padding:6px 10px;font-size:12px}
-  .empty{color:#8a93a5;text-align:center;padding:18px}
-  .btn{background:#1f9d63;color:#fff;border:none;padding:10px 18px;border-radius:10px;font-size:14px;cursor:pointer;font-family:inherit}
-  .btn-alt{background:#4f7cf7}
-  .btn[disabled]{opacity:.4;cursor:default}
-  .row-between{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-  .note{margin-top:12px;font-size:12px;color:#6d7688;line-height:1.7}
-  .stages{list-style:none;margin:14px 0 0;padding:0}
-  .stages li{display:flex;gap:9px;align-items:flex-start;font-size:13px;padding:6px 0;color:#c6cdda}
-  .stages .mark{flex-shrink:0;width:18px;height:18px;border-radius:50%;background:#12271b;color:#7fd99a;display:flex;align-items:center;justify-content:center;font-size:11px;border:1px solid #1d4030}
-  .stages .detail{color:#6d7688;font-size:12px}
-  code{background:#1b2231;border-radius:6px;padding:1px 7px;font-size:12px;color:#9db4f5;direction:ltr;display:inline-block}
-  pre{background:#0e1219;border:1px solid #1f2635;border-radius:12px;padding:14px;font-size:12.5px;color:#c6cdda;overflow:auto;direction:ltr;text-align:left}
-  .overview{max-width:1180px;margin:auto;grid-template-columns:1.15fr 1fr}.overview .card:first-child{grid-row:span 2}
-  .full{grid-column:1/-1}.table-scroll{overflow:auto}.actions form{display:inline-block;margin:3px} .card{min-width:0}.sub,.note{line-height:1.65}.note{color:#9aa5b8}
-  input{padding:8px 10px;background:#0b0e13;color:#eef1f6;border:1px solid #3b465c;border-radius:8px;font:inherit;max-width:100%} label{color:#c6cdda;line-height:2}
-  .binding-form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.binding-form input{min-width:230px;flex:1;font-family:ui-monospace,Consolas,monospace;font-size:12px;direction:ltr;text-align:left}
-  @media (max-width:720px){header,main,.tabs{padding-right:12px;padding-left:12px}main,.overview{grid-template-columns:minmax(0,1fr)}.card{padding:14px}.overview .card:first-child{grid-row:auto} .table-scroll table{min-width:550px} th,td{overflow-wrap:anywhere}.badge{white-space:nowrap;padding-inline:6px}}
-</style></head><body>
-<div class="banner">نموذج محلي تجريبي — الشركات والخدمات وهمية، وخط الأنابيب محاكاة على هذا الجهاز فقط: لا توفير خوادم حقيقي ولا بيانات حقيقية.</div>
-${body}
-</body></html>`;
-}
-
-function headerHtml() {
-  return `<header>
-  <div class="brand"><a href="/"><div class="logo">⬡</div>مختبر الاستضافة</a></div>
-  <span class="plan">خطة تجريبية — محلي</span>
-</header>`;
-}
-
-function tabsHtml(activeId) {
-  const tenants = Object.values(COMPANIES);
-  if (!tenants.length) return '';
-  return `<div class="tabs">${tenants.map((c) =>
-    `<a class="tab ${c.id === activeId ? 'tab-active' : ''}" href="/?account=${c.id}">
-      <span class="dot" style="background:${c.accent}"></span>${esc(c.name)}</a>`).join('')}</div>`;
-}
-
 function renderSiteContent(dataPath) {
   const docs = dataPath?.docs ?? [];
   const badge = !dataPath ? '' : dataPath.source === 'degraded'
@@ -888,17 +813,6 @@ async function infrastructureStatus() {
       status: a?.status === 'connected' ? 'متصل' : 'غير متصل' };
   });
 }
-async function renderInfrastructure() {
-  const provider = await readProvider();
-  const rows = infrastructureSlots.map(([id,label]) => `<tr><td>${esc(label)}</td><td><code>${id}</code></td><td>${id === 'site-host' ? 'عنوان الموقع المحلي ← مصدر العرض' : `الموزّع ← جزء واحد لكل سجل · الجيل ${toArNum(provider.slots[id].generation)} · ${provider.slots[id].resumed_from ? 'استُبدل الربط المحاكى' : 'ربط محلي محاكى'}`}</td></tr>`).join('');
-  return pageShell('حالة البنية التحتية', `${headerHtml()}<main>${controllerCard()}${bindingMapCard(provider)}${providerPlaceholdersCard(await infrastructureStatus(),true)}
-    <section class="card full"><h2>كيف ترتبط الخانات داخل التطبيق؟</h2>
-      <p class="sub">عنوان الموقع ← قارئ التطبيق والموزّع ← أربع حصص بيانات. القارئ يجمع النتائج ويستخدم كاش الشركة. قواعد البيانات لا تتصل ببعضها مباشرة.</p>
-      <table><thead><tr><th>الخانة</th><th>معرّف ثابت (غير سرّي)</th><th>الربط في المحاكاة</th></tr></thead><tbody>${rows}</tbody></table>
-      <p class="note">عند الاستبدال يبقى معرّف الخانة نفسه: استرجاع نقطة الحفظ ← التحقق من البيانات في الجيل الجديد ← تفعيل مرجع الربط الجديد لهذه الخانة فقط، دون إعادة استخدام المرجع السابق. إذا فشل التحقق يبقى الربط السابق. لا توجد روابط حقيقية أو بيانات دخول.</p>
-    </section></main>`);
-}
-
 // Editable simulated connection map: one synthetic, non-secret address per
 // slot. Database edits go through the verified restore flow before the new
 // address activates; the web-host edit never touches database mappings.
@@ -912,7 +826,7 @@ function bindingMapCard(p) {
       ? '<span class="badge badge-crit">منتهي</span>'
       : '<span class="badge badge-ok">مهيأ</span>';
     return `<tr><td>${esc(label)}</td><td><code>${id}</code></td>
-      <td><form method="post" action="${action}" class="binding-form"><input name="address" dir="ltr" spellcheck="false" autocomplete="off" maxlength="100" value="${esc(b.address)}" required><button class="btn btn-alt btn-sm" type="submit">استبدال</button></form></td>
+      <td><form method="post" action="${action}" class="binding-form"><input name="address" aria-label="عنوان الربط المحاكى: ${esc(label)}" dir="ltr" spellcheck="false" autocomplete="off" maxlength="100" value="${esc(b.address)}" required><button class="btn btn-alt btn-sm" type="submit">استبدال</button></form></td>
       <td>${state}${id === 'site-host' ? '' : ` <span class="badge">الجيل ${toArNum(s.generation)}</span>`}</td>
       <td>${b.updated_at ? esc(new Date(b.updated_at).toLocaleString('ar')) : 'لم يُستبدل'}</td></tr>`;
   }).join('');
@@ -927,7 +841,7 @@ function providerPlaceholdersCard(slots, details=false) {
   return `<section class="card ${details ? 'full' : ''}"><div class="row-between"><h2>أماكن حسابات المزوّد (Botkeep)</h2>${details ? '' : '<a class="link-btn" href="/infrastructure">حالة الحسابات</a>'}</div>
     <div class="sub">حسابات البنية التحتية الخاصة بنا، منفصلة عن الشركات المستضافة. لا توجد بيانات دخول محفوظة ولا اتصال فعلي بالمزوّد.</div>
     <table><thead><tr><th>الخانة</th><th>الحالة</th><th>الحساب المعيّن</th>${details ? '<th>الرابط</th><th>الانتهاء والمتبقي</th>' : ''}</tr></thead><tbody>${rows}</tbody></table>
-    <p class="note">${details ? 'تعيينات المزوّد للعرض فقط وتبقى غير متصلة. التنبيهات التجريبية منفصلة ولا تعني وجود اشتراك نشط.' : 'خمس خانات: واحدة لاستضافة المواقع وأربع لقواعد البيانات.'}</p></section>`;
+    <p class="note">${details ? 'تعيينات المزوّد للعرض فقط ولا اتصال بالخدمة. التنبيهات التجريبية منفصلة ولا تعني وجود اشتراك نشط.' : 'خمس خانات: واحدة لاستضافة المواقع وأربع لقواعد البيانات.'}</p></section>`;
 }
 
 function dataPathCard(active, m) {
@@ -960,15 +874,6 @@ function alertsCard(p) {
   const rows = computeAlerts(p).map(a => `<tr><td>${esc(a.slot_label)}</td><td><span class="badge ${a.level === 'تحذير' ? 'badge-warn' : 'badge-crit'}">${esc(a.level)}</span></td><td>${esc(a.text)}</td></tr>`).join('');
   return `<section class="card"><div class="row-between"><h2>تنبيهات البنية التحتية</h2><a class="link-btn" href="/alerts">صفحة التنبيهات</a></div><div class="sub">انتهاء الفترة المجانية وضغط الذاكرة والتخزين في المحاكاة فقط.</div><table><thead><tr><th>الحساب</th><th>المستوى</th><th>التنبيه</th></tr></thead><tbody>${rows || '<tr><td colspan="3">لا تنبيهات في المحاكاة.</td></tr>'}</tbody></table></section>`;
 }
-async function renderAlertsPage() {
-  const p = await readProvider();
-  const slots = [...PROVIDER_SLOTS.map(s => [s.label, p.slots[s.store]]), ['استضافة المواقع', p.site_host]];
-  const rows = slots.map(([label, s]) => {
-    const e = slotExpiry(s);
-    return `<tr><td>${label}</td><td>${e.expired ? 'انتهت' : `${toArNum(e.days_left)} يوم`}</td><td>${new Date(e.ends_at).toLocaleDateString('ar')}</td><td>${toArNum(s.usage.ram)}٪</td><td>${toArNum(s.usage.disk)}٪</td></tr>`;
-  }).join('');
-  return pageShell('التنبيهات', `${headerHtml()}<main>${alertsCard(p)}<section class="card wide"><h2>الحسابات الخمسة للمختبر</h2><p class="sub">تواريخ ونسب وهمية، لا توجد مراقبة لحسابات فعلية. يظهر تنبيه قبل الانتهاء بـ٧ أيام أو عند وصول الاستخدام إلى ٨٥٪.</p><table><thead><tr><th>الحساب</th><th>المتبقي</th><th>الانتهاء</th><th>RAM</th><th>التخزين</th></tr></thead><tbody>${rows}</tbody></table></section></main>`);
-}
 function continuityCard(active, p, ready) {
   const rows = PROVIDER_SLOTS.map(({ store, label }) => {
     const s = p.slots[store];
@@ -978,17 +883,33 @@ function continuityCard(active, p, ready) {
   <div class="row-between"><span>مصدر الموقع المحلي: ${esc(p.site_origins[active.id] ?? SITE_ORIGINS[0])} · <a href="/sites/${active.id}/"><code>/sites/${active.id}/</code></a></span><form method="post" action="/provider/site-origin/switch?account=${active.id}"><button class="btn btn-alt">تبديل المصدر دون تغيير العنوان</button></form></div></section>`;
 }
 
-async function renderDashboard(activeId) {
-  const p = await readProvider();
-  const slots = await infrastructureStatus();
-  const active = COMPANIES[activeId] ?? Object.values(COMPANIES)[0];
-  if (!active) return pageShell('مختبر الاستضافة', `${headerHtml()}<main class="overview">${providerPlaceholdersCard(slots)}${bindingMapCard(p)}${controllerCard()}${addCompanyCard()}${alertsCard(p)}</main>`);
-  const backups = await listBackups(active.id);
-  const services = await getServices(active.id);
-  const reg = await readRegistry();
-  const lastRun = reg.pipelines.find((p) => p.account === active.id);
-  const m = metricsNs(active.id);
+const frameHref = (id, c) => `${id === 'today' ? '/' : `/lab/${id}`}${c ? `?account=${encodeURIComponent(c)}` : ''}`;
 
+async function renderLab(id, activeId, extra='') {
+  const screen = screens.find(s => s.id === id);
+  const p = await readProvider();
+  const active = COMPANIES[activeId] ?? Object.values(COMPANIES)[0];
+  const reg = await readRegistry();
+  const services = active ? reg.accounts[active.id]?.services ?? {} : {};
+  const lastRun = active ? reg.pipelines.find(r => r.account === active.id) : null;
+  const backups = active ? await listBackups(active.id) : [];
+  const monitor = controller.status();
+  const m = active ? metricsNs(active.id) : null;
+  const state = {
+    tenant: active ? {id:active.id, name:active.name} : null,
+    companies: Object.values(COMPANIES).map(({id,name})=>({id,name})),
+    slots: infrastructureSlots.map(([id,label]) => {
+      const slot=id==='site-host'?p.site_host:p.slots[id];
+      return {id,label,...slotExpiry(slot),generation:slot.generation,resumed:Boolean(slot.resumed_from),ram:slot.usage.ram,disk:slot.usage.disk};
+    }),
+    alerts: computeAlerts(p),
+    stages: lastRun?.stages ?? [],
+    run: lastRun ? {kind:SERVICE_KINDS[lastRun.kind]?.label,status:lastRun.status,ok:lastRun.status==='ناجح'} : null,
+    services: Object.values(services).map(service=>({label:SERVICE_KINDS[service.kind].label,status:service.status})),
+    backups, capacity:active ? capacityFor(active.id).tier : null,
+    metrics: m ? {...m,source:SOURCE_LABELS[m.last_source]} : null,
+    health: {label: monitor.storage_error || monitor.scan_error ? 'تعذّر تحديث المراقبة' : monitor.last_completed && monitor.last_matches_topology ? 'آخر جولة فحص محلية محفوظة' : 'بانتظار جولة فحص للإعداد الحالي'},
+  };
   const serviceRows = Object.values(services).map((s) => {
     const kind = SERVICE_KINDS[s.kind];
     return `<tr>
@@ -999,12 +920,6 @@ async function renderDashboard(activeId) {
     </tr>`;
   }).join('');
 
-  const stageList = lastRun
-    ? `<div class="sub" style="margin:14px 0 0">آخر تشغيل: ${esc(SERVICE_KINDS[lastRun.kind].label)} — ${esc(lastRun.status)}</div>
-       <ul class="stages">${lastRun.stages.map((s) =>
-         `<li><span class="mark">${s.ok ? '✓' : '✗'}</span><span>${esc(s.name)}<br><span class="detail">${esc(s.detail ?? '')}</span></span></li>`).join('')}</ul>`
-    : `<div class="empty">لم يُشغَّل خط الأنابيب بعد لهذا الحساب.</div>`;
-
   const backupRows = backups.length
     ? backups.map((b) => `<tr>
         <td>${esc(new Date(b.created_at).toLocaleString('ar'))}</td>
@@ -1013,60 +928,17 @@ async function renderDashboard(activeId) {
       </tr>`).join('')
     : `<tr><td colspan="3" class="empty">لا توجد لقطات بعد — أنشئ أول نسخة تجريبية.</td></tr>`;
 
-  const body = `${headerHtml()}
-${tabsHtml(active.id)}
-<main>
-  <section class="card">
-    <div class="row-between">
-      <div><h2>خدمات الحساب</h2><div class="sub">${esc(active.name)} — ${esc(active.tag)}</div></div>
-      <span class="status">يعمل</span>
-    </div>
-    <table>
-      <thead><tr><th>الخدمة</th><th>الحالة</th><th>الرابط</th><th>ملاحظة</th></tr></thead>
-      <tbody>${serviceRows}</tbody>
-    </table>
-    <div class="note">كل الروابط محلية (127.0.0.1) وتعمل فقط على هذا الجهاز. النشر الفعلي على مزوّد استضافة خطوة لاحقة لم تُنفَّذ.</div>
-  </section>
-
-  ${dataPathCard(active, m)}
-  <section class="card"><h2>مراحل توسّع قواعد البيانات</h2><p class="sub">محاكاة محلية لكل شركة، وليست ترقية موارد فعلية.</p><ol class="stages">
+  const needs = text => `<section class="card"><h2>${text}</h2><p>أضف شركة تجريبية أولا لتظهر عناصر التحكم.</p><a class="button" href="/lab/new-job">إضافة شركة</a></section>`;
+  const serviceLinks = active ? `<section class="card"><h2>خدمات الحساب</h2><div class="table-scroll"><table><thead><tr><th>الخدمة</th><th>الحالة</th><th>الرابط</th><th>ملاحظة</th></tr></thead><tbody>${serviceRows}</tbody></table></div></section>` : '';
+  const pipeline = active ? `<section class="card"><h2>خط أنابيب التوفير</h2><p class="sub">تحقق ← تخصيص ← توفير ← تسجيل ← فحص</p><div class="row-between"><form method="post" action="/pipeline/run?account=${active.id}&amp;kind=db"><button class="btn btn-alt" ${services.db?'disabled':''}>إنشاء قاعدة بيانات</button></form><form method="post" action="/pipeline/run?account=${active.id}&amp;kind=cache"><button class="btn btn-alt" ${services.cache?'disabled':''}>إنشاء ذاكرة مؤقتة</button></form></div>${lastRun ? `<p class="sub">${esc(lastRun.status)}</p><ol class="stages">${lastRun.stages.map(step=>`<li>${step.ok?'✓':'✗'} ${esc(step.name)} · ${esc(step.detail??'')}</li>`).join('')}</ol>` : ''}</section>` : '';
+  const scale = active ? `<section class="card"><h2>مراحل توسّع قواعد البيانات</h2><p class="sub">محاكاة محلية لكل شركة، وليست ترقية موارد فعلية.</p><ol class="stages">
     <li><span class="mark">١</span><span>ترقية عمودية: مسار واحد أو مساران للقراءة، مع حدّ مختلف للكاش.</span></li>
     <li><span class="mark">٢</span><span>نسخة قراءة اختيارية بتأخير؛ الكتابة تبقى في المصدر.</span></li>
     <li><span class="mark">٣</span><span>تقسيم السجلات حسب الشهر داخل كل مخزن.</span></li>
     <li><span class="mark">٤</span><span>توزيع السجلات على أربعة مخازن وجمعها في صفحة واحدة.</span></li></ol>
-    <div class="actions"><form method="post" action="/scaling/${active.id}/capacity?tier=${capacityFor(active.id).tier==='base'?'boosted':'base'}"><button class="btn btn-alt btn-sm">تبديل السعة المحاكاة</button></form><form method="post" action="/scaling/${active.id}/replica"><button class="btn btn-sm" ${services.db ? '' : 'disabled'}>تشغيل نسخة القراءة</button></form></div></section>
-  ${providerPlaceholdersCard(slots)}
-  ${bindingMapCard(p)}
-  ${controllerCard()}
-  ${addCompanyCard()}
-  ${alertsCard(p)}
-  ${continuityCard(active, p, services.db)}
-  <section class="card"><h2>حفظ بيانات الشركة</h2><p class="sub">ربط اسمي فقط، لا اتصال بـ GitHub من اللوحة.</p><div class="kv"><span>الريبو</span><code>${esc(active.checkpoint_target.repo)}</code></div><div class="kv"><span>فرع البيانات</span><code>${esc(active.checkpoint_target.branch)}</code></div>${services.db ? `<a class="link-btn" href="/checkpoints/${active.id}.json.gz">تنزيل نقطة حفظ مضغوطة للمخازن الأربعة</a>` : '<p class="note">شغّل المخازن أولاً.</p>'}</section>
-
-  <section class="card">
-    <h2>خط أنابيب التوفير</h2>
-    <div class="sub">محاكاة محلية: تحقق ← تخصيص ← توفير ← تسجيل ← فحص</div>
-    <div class="row-between">
-      <form method="post" action="/pipeline/run?account=${active.id}&amp;kind=db">
-        <button class="btn btn-alt" type="submit" ${services.db ? 'disabled' : ''}>إنشاء قاعدة بيانات</button>
-      </form>
-      <form method="post" action="/pipeline/run?account=${active.id}&amp;kind=cache">
-        <button class="btn btn-alt" type="submit" ${services.cache ? 'disabled' : ''}>إنشاء ذاكرة مؤقتة</button>
-      </form>
-    </div>
-    ${stageList}
-  </section>
-
-  <section class="card">
-    <h2>السيرفر</h2>
-    <div class="sub">مؤشرات محاكاة لقياس فكرة الضغط، ليست قراءات حقيقية</div>
-    ${meter('المعالج', active.usage.cpu)}
-    ${meter('الذاكرة', active.usage.ram)}
-    ${meter('التخزين', active.usage.disk)}
-    <div class="note">في النسخة الحقيقية تُقرأ هذه القيم من المزوّد. هنا تُستخدم لتصميم لوحة المراقبة فقط.</div>
-  </section>
-
-  <section class="card">
+    <div class="actions"><form method="post" action="/scaling/${active.id}/capacity?tier=${capacityFor(active.id).tier==='base'?'boosted':'base'}"><button class="btn btn-alt btn-sm">تبديل السعة المحاكاة</button></form><form method="post" action="/scaling/${active.id}/replica"><button class="btn btn-sm" ${services.db ? '' : 'disabled'}>تشغيل نسخة القراءة</button></form></div></section>` : '';
+  const archive = active ? `<section class="card"><h2>حفظ بيانات الشركة</h2><p class="sub">ربط اسمي فقط، لا اتصال بـ GitHub من اللوحة.</p><div class="kv"><span>الريبو</span><code>${esc(active.checkpoint_target.repo)}</code></div><div class="kv"><span>فرع البيانات</span><code>${esc(active.checkpoint_target.branch)}</code></div>${services.db ? `<a class="link-btn" href="/checkpoints/${active.id}.json.gz">تنزيل نقطة حفظ مضغوطة للمخازن الأربعة</a>` : '<p class="note">شغّل المخازن أولاً.</p>'}</section>` : '';
+  const snapshot = active ? `<section class="card">
     <div class="row-between">
       <div><h2>النسخ الاحتياطية</h2><div class="sub">لقطات لملفات الموقع التجريبي على هذا الجهاز فقط</div></div>
       <form method="post" action="/backup?account=${active.id}"><button class="btn" type="submit">إنشاء نسخة</button></form>
@@ -1075,9 +947,29 @@ ${tabsHtml(active.id)}
       <thead><tr><th>الوقت</th><th>الحجم</th><th>النوع</th></tr></thead>
       <tbody>${backupRows}</tbody>
     </table>
-  </section>
-</main>`;
-  return pageShell('مختبر الاستضافة', body);
+  </section>` : '';
+  const resources = active ? `<section class="card"><h2>السيرفر</h2><p class="sub">مؤشرات محاكاة وليست قراءات حقيقية.</p>${meter('المعالج', active.usage.cpu)}${meter('الذاكرة', active.usage.ram)}${meter('التخزين', active.usage.disk)}</section>` : '';
+  const continuity = active ? continuityCard(active,p,services.db) : '';
+  const providerCard = () => infrastructureStatus().then(slots=>providerPlaceholdersCard(slots,true));
+  const expiryDetail = () => `<section class="card"><h2>الحسابات الخمسة للمختبر</h2><p>تواريخ ونسب وهمية. التنبيه قبل الانتهاء بـ٧ أيام أو عند بلوغ ٨٥٪.</p><div class="table-scroll"><table><thead><tr><th>الحساب</th><th>المتبقي</th><th>الانتهاء</th><th>RAM</th><th>التخزين</th></tr></thead><tbody>${state.slots.map(s=>`<tr><td>${esc(s.label)}</td><td>${s.expired?'انتهت':`${toArNum(s.days_left)} يوم`}</td><td>${esc(new Date(s.ends_at).toLocaleDateString('ar'))}</td><td>${toArNum(s.ram)}٪</td><td>${toArNum(s.disk)}٪</td></tr>`).join('')}</tbody></table></div></section>`;
+  let embedded = '';
+  switch (id) {
+    case 'today': embedded = controllerCard() + serviceLinks + (active ? dataPathCard(active,m) + pipeline + scale + resources + continuity + archive + snapshot : '') + await providerCard() + bindingMapCard(p) + addCompanyCard() + alertsCard(p); break;
+    case 'settings': embedded = controllerCard() + bindingMapCard(p) + await providerCard() + scale; break;
+    case 'schedule': case 'activity': case 'stock': embedded = expiryDetail() + (id==='activity'?controllerCard():''); break;
+    case 'new-job': case 'onboarding': embedded = addCompanyCard() + (id==='onboarding'?pipeline:''); break;
+    case 'booking': case 'jobs': case 'job-detail': case 'mobile-job': embedded = pipeline || needs('خط أنابيب التوفير'); break;
+    case 'map': case 'reports': case 'route': case 'hours': embedded = active ? dataPathCard(active,m) : ''; break;
+    case 'quote': case 'mobile-quote': embedded = scale || needs('السعة المحلية'); break;
+    case 'plans': embedded = scale + continuity; break;
+    case 'estimates': embedded = serviceLinks; break;
+    case 'profile': embedded = serviceLinks + archive + snapshot; break;
+    case 'invoices': embedded = snapshot + continuity; break;
+    case 'payments': embedded = continuity; break;
+    case 'pay': case 'invoice-editor': embedded = archive || needs('حزمة البيانات المحلية'); break;
+    case 'team': embedded = controllerCard(); break;
+  }
+  return renderScreen({screen,state,assets:{css:'/lab-ui.css'},href:(k,c=active?.id)=>frameHref(k,c),embedded:embedded+extra});
 }
 
 async function renderDbPage(cid) {
@@ -1095,9 +987,7 @@ async function renderDbPage(cid) {
         <td>${last ? `<code>${esc(JSON.stringify(last))}</code>` : '—'}</td>
       </tr>`);
   }
-  const body = `${headerHtml()}
-${tabsHtml(cid)}
-<main>
+  const body = `
   <section class="card">
     <div class="row-between">
       <div><h2>مخازن بيانات ${esc(c.name)}</h2><div class="sub">أربعة ملفات JSON محلية على هذا الجهاز — محاكاة لأربع قواعد بيانات تجريبية</div></div>
@@ -1109,8 +999,8 @@ ${tabsHtml(cid)}
     </table>
     <div class="note">كل سجل موجود في مخزن واحد فقط. القراءة تجمع أجزاء المجموعة عبر المخازن الأربعة. واجهة برمجية محلية للتجربة: <code>GET /services/${cid}/db/api/&lt;مجموعة&gt;</code> و <code>POST /services/${cid}/db/api/&lt;مجموعة&gt;</code>. لا توجد قاعدة بيانات حقيقية ولا اتصال خارجي.</div>
   </section>
-</main>`;
-  return pageShell(`مخازن بيانات — ${c.name}`, body);
+`;
+  return renderLab('price-book', cid, body);
 }
 
 async function renderCachePage(cid) {
@@ -1127,9 +1017,7 @@ async function renderCachePage(cid) {
   const counterRows = counters.get(cid)
     ? [...counters.get(cid).entries()].map(([n, v]) => `<tr><td><code>${esc(n)}</code></td><td>${v}</td></tr>`).join('')
     : `<tr><td colspan="2" class="empty">لا عدّادات بعد.</td></tr>`;
-  const body = `${headerHtml()}
-${tabsHtml(cid)}
-<main>
+  const body = `
   <section class="card">
     <div class="row-between">
       <div><h2>الذاكرة المؤقتة — ${esc(c.name)}</h2><div class="sub">داخل العملية على هذا الجهاز، تُصفَّر عند إعادة التشغيل — محاكاة</div></div>
@@ -1150,8 +1038,8 @@ ${tabsHtml(cid)}
       <tbody>${counterRows}</tbody>
     </table>
   </section>
-</main>`;
-  return pageShell(`ذاكرة مؤقتة — ${c.name}`, body);
+`;
+  return renderLab('estimates', cid, body);
 }
 
 // --------------------------------------------------------------------- http
@@ -1188,6 +1076,15 @@ const server = http.createServer(async (req, res) => {
     const account = url.searchParams.get('account') || Object.keys(COMPANIES)[0];
     const wantsJson = (req.headers.accept ?? '').includes('application/json');
     const redirect = (location) => { res.writeHead(303, { location }); res.end(); };
+    if (req.method === 'GET' && url.pathname === '/lab-ui.css') {
+      res.writeHead(200, {'content-type':'text/css; charset=utf-8', 'x-content-type-options':'nosniff'});
+      return res.end(labCss);
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/lab/')) {
+      const screen = screens.find(s => s.id === url.pathname.slice(5));
+      if (!screen) return plain(res,404,'الشاشة غير موجودة');
+      return html(res,200,await renderLab(screen.id,account));
+    }
     if (url.pathname === '/tenants/add' && req.method === 'POST') {
       const raw = await readBody(req);
       let data;
@@ -1239,10 +1136,10 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/infrastructure') {
       if (req.method !== 'GET') return plain(res,405,'صفحة للقراءة فقط');
       const slots = await infrastructureStatus();
-      return wantsJson ? json(res, 200, slots) : html(res,200,await renderInfrastructure());
+      return wantsJson ? json(res, 200, slots) : html(res,200,await renderLab('settings',account));
     }
     if (url.pathname === '/alerts' && req.method === 'GET') {
-      return wantsJson ? json(res, 200, computeAlerts(await readProvider())) : html(res, 200, await renderAlertsPage());
+      return wantsJson ? json(res, 200, computeAlerts(await readProvider())) : html(res, 200, await renderLab('activity',account));
     }
     if (url.pathname === '/provider/site-origin/switch' && req.method === 'POST') {
       if (!COMPANIES[account]) throw error(404, 'حساب غير معروف');
@@ -1279,7 +1176,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === '/' && req.method === 'GET') {
-      html(res, 200, await renderDashboard(account));
+      html(res, 200, await renderLab('today', account));
       return;
     }
     if (url.pathname === '/backup' && req.method === 'POST') {

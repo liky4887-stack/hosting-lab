@@ -1,0 +1,8 @@
+// Intentionally fictional. No adapter, network input, runtime state or identifiers from Hosting Lab.
+export const emptyFixture = {
+  tenant:null, companies:[], alerts:[{slot:'store-1',slot_label:'قاعدة بيانات ١',level:'تحذير',text:'الفترة المحاكاة تنتهي خلال ٣ أيام.'},{slot:'store-2',slot_label:'قاعدة بيانات ٢',level:'تحذير',text:'مثال ضغط ذاكرة محاكى: ٨٨٪.'}],
+  slots:['site-host','store-1','store-2','store-3','store-4'].map((id,i)=>({id,label:i?`قاعدة بيانات ${'٠١٢٣٤'[i]}`:'استضافة الموقع',ends_at:`2030-02-${[27,3,17,25,14][i].toString().padStart(2,'0')}T00:00:00Z`,days_left:[27,3,17,25,14][i],ram:[42,36,88,47,22][i],disk:[25,40,30,24,31][i],generation:i?1:null,expired:false})),
+  health:{label:'مثال للعرض، لا فحص فعلي.'},
+};
+const company={id:'sample',name:'شركة المثال (وهمية)'};
+export const sampleFixture={...emptyFixture,tenant:company,companies:[company],capacity:'base',services:[{label:'موقع ثابت',status:'مثال محاكى'},{label:'٤ مخازن بيانات',status:'مثال محاكى'},{label:'ذاكرة مؤقتة',status:'مثال محاكى'}],metrics:{requests:120,cache_hits:92,db_reads:28,last_ms:4,source:'ذاكرة مؤقتة (مثال)',routes:{'store-1':8,'store-2':6,'store-3':5,'store-4':9},failures:{'store-1':0,'store-2':0,'store-3':0,'store-4':0}}, stages:[{name:'التحقق',detail:'بيانات العرض مكتملة',ok:true},{name:'تخصيص الموارد',detail:'أربع خانات تجريبية',ok:true},{name:'التوفير',detail:'محاكاة العرض فقط',ok:true},{name:'التسجيل',detail:'لا حفظ فعلي',ok:true},{name:'الفحص',detail:'نتيجة وهمية ثابتة',ok:true}],run:{status:'مثال ناجح',kind:'خط التوفير التجريبي',ok:true},backups:[{kind:'لقطة وهمية',bytes:1204}]};
