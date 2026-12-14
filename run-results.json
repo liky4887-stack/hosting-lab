@@ -1,10 +1,37 @@
 {
   "node": "v22.24.0",
   "processes": 1,
-  "accounts": ["nour", "madar"],
-  "serviceKinds": ["site", "db", "cache"],
-  "checks": "dashboard banner, hosted site link, backup snapshot, initial site-only services, db pipeline, db API round-trip, cache pipeline, cache set/get + lock counter, per-account isolation, pipeline conflict on re-run, unknown kind/account rejection, unknown account/site rejection",
-  "passed": 12,
+  "accounts": [
+    "nour",
+    "madar"
+  ],
+  "serviceKinds": [
+    "site",
+    "db",
+    "cache"
+  ],
+  "storesPerAccount": 4,
+  "checks": [
+    "dashboard loads with demo banner",
+    "provider placeholders are visible and disconnected",
+    "hosted site serves the static page before db exists",
+    "backup creation registers a snapshot",
+    "initially only the site service is listed",
+    "db pipeline provisions four named stores",
+    "db round-trip routes through the distributor deterministically",
+    "cache pipeline provisions and registers the service",
+    "cache set/get and coordination counter work",
+    "site reads content via distributor (miss) then cache (hit)",
+    "writing site content invalidates cache and bumps the coordination counter",
+    "store failure degrades the site safely without touching other stores",
+    "stores, cache and metrics are isolated per account",
+    "re-running the same pipeline is rejected as a conflict",
+    "pipeline rejects unknown kind and unknown account",
+    "unknown account and unknown site are rejected",
+    "cache entries expire after their TTL",
+    "dashboard shows the data-path card with routing state"
+  ],
+  "passed": 18,
   "failed": 0,
-  "note": "All local and synthetic: no external provisioning, no hosting accounts, no real data. Pipeline stages are simulated; db is a local JSON file, cache is in-process and volatile."
+  "note": "All local and synthetic: no external provisioning, no provider accounts, no real data. Pipeline stages are simulated; stores are local JSON files, cache is in-process and volatile; data-path numbers are local measurements on this machine only."
 }

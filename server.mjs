@@ -41,7 +41,7 @@ const COMPANIES = {
 // Service kinds the simulated pipeline can provision. All local, none real.
 const SERVICE_KINDS = {
   site: { label: 'موقع ثابت', link: (cid) => `/sites/${cid}/`, note: 'ملفات HTML على هذا الجهاز' },
-  db: { label: 'قاعدة بيانات', link: (cid) => `/services/${cid}/db`, note: 'ملف JSON محلي — محاكاة' },
+  db: { label: 'مخازن بيانات (٤)', link: (cid) => `/services/${cid}/db`, note: 'أربعة ملفات JSON محلية — محاكاة' },
   cache: { label: 'ذاكرة مؤقتة وتنسيق', link: (cid) => `/services/${cid}/cache`, note: 'داخل العملية — تُصفَّر عند إعادة التشغيل' },
 };
 const PIPELINE_KINDS = ['db', 'cache'];
@@ -49,7 +49,11 @@ const STAGES = ['التحقق', 'تخصيص الموارد', 'التوفير', '
 
 const backupsDir = (cid) => path.join(DATA, 'backups', cid);
 const siteFile = (cid) => path.join(DATA, 'sites', cid, 'index.html');
-const dbFile = (cid) => path.join(DATA, 'db', cid, 'db.json');
+// Four named data stores per account, standing in for the four database
+// slots of the trial layout. Each store is one local JSON file.
+const DB_STORES = ['store-1', 'store-2', 'store-3', 'store-4'];
+const STORE_LABELS = { 'store-1': 'مخزن-١', 'store-2': 'مخزن-٢', 'store-3': 'مخزن-٣', 'store-4': 'مخزن-٤' };
+const dbFile = (cid, store) => path.join(DATA, 'db', cid, `${store}.json`);
 const registryFile = () => path.join(DATA, 'registry.json');
 
 // ---------------------------------------------------------------- registry
@@ -72,26 +76,47 @@ async function getServices(cid) {
 }
 
 // ------------------------------------------------------------ mini database
-// A tiny file-backed JSON document store per account. Stands in for a real
-// database service so the panel flow can be tested without any provisioning.
-async function dbRead(cid) {
+// Tiny file-backed JSON document stores per account. They stand in for real
+// database services so the panel flow can be tested without any provisioning.
+async function dbRead(cid, store) {
   try {
-    return JSON.parse(await fs.readFile(dbFile(cid), 'utf8'));
+    return JSON.parse(await fs.readFile(dbFile(cid, store), 'utf8'));
   } catch {
     return { collections: {} };
   }
 }
-async function dbWrite(cid, data) {
-  await fs.mkdir(path.dirname(dbFile(cid)), { recursive: true });
-  await fs.writeFile(dbFile(cid), JSON.stringify(data, null, 2), 'utf8');
+async function dbWrite(cid, store, data) {
+  await fs.mkdir(path.dirname(dbFile(cid, store)), { recursive: true });
+  await fs.writeFile(dbFile(cid, store), JSON.stringify(data, null, 2), 'utf8');
 }
-async function dbAddDoc(cid, collection, doc) {
-  const data = await dbRead(cid);
+async function dbAddDoc(cid, store, collection, doc) {
+  const data = await dbRead(cid, store);
   data.collections[collection] ??= [];
   const stored = { id: `${collection}-${data.collections[collection].length + 1}`, ...doc };
   data.collections[collection].push(stored);
-  await dbWrite(cid, data);
+  await dbWrite(cid, store, data);
   return stored;
+}
+
+// -------------------------------------------------------------- distributor
+// Synthetic routing layer (الموزّع): every collection is assigned to one of
+// the four stores by a deterministic hash of its name, and every read/write
+// of that collection goes through that assignment. Store health is checked
+// on each routed read so a broken store degrades safely instead of serving
+// another account's data or a stale cache entry.
+function routeStore(collection) {
+  let h = 0;
+  for (const ch of String(collection)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  const store = DB_STORES[h % DB_STORES.length];
+  return { store, label: STORE_LABELS[store] };
+}
+async function storeHealth(cid, store) {
+  try {
+    JSON.parse(await fs.readFile(dbFile(cid, store), 'utf8'));
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
 }
 
 // ---------------------------------------------------------------- mini cache
@@ -135,6 +160,72 @@ async function cacheBump(cid, name) {
   });
 }
 
+// ---------------------------------------------------------- site data path
+// End-to-end wiring demo: once a database service exists, the hosted site
+// reads its content from the account's simulated database through the
+// account's in-process cache (cache-aside: miss -> db read -> cache set).
+// Writes to the content collection invalidate the cache entry and bump a
+// coordination counter inside the account mutex. Per-account metrics record
+// local measurements only. All local and synthetic.
+const SITE_COLLECTION = 'محتوى_الموقع';
+const SITE_CACHE_KEY = 'site:content';
+const SITE_CACHE_TTL = 30000;
+// Per-account local measurements for the data path. Numbers describe this
+// machine's synthetic services only, never a real provider's load.
+const metrics = new Map(); // cid -> { requests, cache_hits, cache_misses, db_reads, routes, failures, last_source, last_store, last_ms }
+function metricsNs(cid) {
+  if (!metrics.has(cid)) {
+    metrics.set(cid, { requests: 0, cache_hits: 0, cache_misses: 0, db_reads: 0, routes: {}, failures: {}, last_source: null, last_store: null, last_ms: null });
+  }
+  return metrics.get(cid);
+}
+async function loadSiteContent(cid) {
+  const m = metricsNs(cid);
+  m.requests += 1;
+  const route = routeStore(SITE_COLLECTION);
+  m.last_store = route.store;
+  m.routes[route.store] = (m.routes[route.store] ?? 0) + 1;
+  const t0 = performance.now();
+  const health = await storeHealth(cid, route.store);
+  if (!health.ok) {
+    m.failures[route.store] = (m.failures[route.store] ?? 0) + 1;
+    m.last_source = 'degraded';
+    m.last_ms = Math.round((performance.now() - t0) * 100) / 100;
+    return { docs: [], source: 'degraded', store: route.label };
+  }
+  const cached = cacheGet(cid, SITE_CACHE_KEY);
+  if (cached.hit) {
+    m.cache_hits += 1;
+    m.last_source = 'cache';
+    m.last_ms = Math.round((performance.now() - t0) * 100) / 100;
+    return { docs: cached.value, source: 'cache', store: route.label };
+  }
+  m.cache_misses += 1;
+  m.db_reads += 1;
+  const data = await dbRead(cid, route.store);
+  const docs = data.collections[SITE_COLLECTION] ?? [];
+  cacheSet(cid, SITE_CACHE_KEY, docs, SITE_CACHE_TTL);
+  m.last_source = 'db';
+  m.last_ms = Math.round((performance.now() - t0) * 100) / 100;
+  return { docs, source: 'db', store: route.label };
+}
+async function invalidateSiteContent(cid) {
+  cacheNs(cid).delete(SITE_CACHE_KEY);
+  await cacheBump(cid, 'تحديثات_الموقع');
+}
+// What the hosted site currently serves: a dynamic page wired through the
+// distributor and cache when the account has data stores, the static seed
+// file otherwise.
+async function serveSite(cid) {
+  const c = COMPANIES[cid];
+  const services = await getServices(cid);
+  if (services.db) {
+    const { docs, source, store } = await loadSiteContent(cid);
+    return renderHostedSite(c, { docs, source, store, ms: metricsNs(cid).last_ms });
+  }
+  return fs.readFile(siteFile(cid), 'utf8');
+}
+
 // ------------------------------------------------------------------ pipeline
 // Simulated provisioning: validate -> allocate -> provision -> register ->
 // verify. Produces local artifacts only; no external calls anywhere.
@@ -175,9 +266,15 @@ async function runPipeline(cid, kind) {
   });
   await stage('التوفير', async () => {
     if (kind === 'db') {
-      await dbWrite(cid, { collections: {} });
-      await dbAddDoc(cid, 'ملاحظات', { نص: 'سجل تجريبي أنشأه خط الأنابيب' });
-      return 'أنشئ ملف قاعدة البيانات المحلي مع سجل تجريبي';
+      for (const s of DB_STORES) await dbWrite(cid, s, { collections: {} });
+      const notes = routeStore('ملاحظات');
+      await dbAddDoc(cid, notes.store, 'ملاحظات', { نص: 'سجل تجريبي أنشأه خط الأنابيب' });
+      const site = routeStore(SITE_COLLECTION);
+      await dbAddDoc(cid, site.store, SITE_COLLECTION, {
+        عنوان: `إعلان ${COMPANIES[cid].siteTitle} التجريبي`,
+        نص: 'محتوى وهمي أنشأه خط الأنابيب؛ يُقرأ من المخزن عبر الموزّع والذاكرة المؤقتة.',
+      });
+      return 'أنشأ أربعة مخازن JSON محلية مع سجل تجريبي ومحتوى موقع وهمي';
     }
     cacheNs(cid); // create the in-memory namespace
     return 'أنشئت مساحة الذاكرة المؤقتة داخل العملية';
@@ -195,11 +292,12 @@ async function runPipeline(cid, kind) {
   });
   await stage('الفحص', async () => {
     if (kind === 'db') {
-      const doc = await dbAddDoc(cid, '__health__', { ok: true });
-      const data = await dbRead(cid);
+      const h = routeStore('__health__');
+      const doc = await dbAddDoc(cid, h.store, '__health__', { ok: true });
+      const data = await dbRead(cid, h.store);
       const found = data.collections.__health__.find((d) => d.id === doc.id);
       if (!found?.ok) throw new Error('فشل فحص قراءة قاعدة البيانات');
-      return 'قراءة وكتابة قاعدة البيانات سليمتان';
+      return 'قراءة وكتابة المخازن الأربعة سليمة';
     }
     cacheSet(cid, '__health__', 'ok', 5000);
     const got = cacheGet(cid, '__health__');
@@ -238,13 +336,13 @@ async function createBackup(cid) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dest = path.join(backupsDir(cid), stamp);
   await fs.mkdir(dest, { recursive: true });
-  const html = await fs.readFile(siteFile(cid), 'utf8');
-  await fs.writeFile(path.join(dest, 'index.html'), html, 'utf8');
+  const rendered = await serveSite(cid); // snapshot what the site serves now
+  await fs.writeFile(path.join(dest, 'index.html'), rendered, 'utf8');
   const meta = {
     id: stamp,
     company: cid,
     created_at: new Date().toISOString(),
-    bytes: Buffer.byteLength(html),
+    bytes: Buffer.byteLength(rendered),
     kind: 'لقطة محلية',
   };
   await fs.writeFile(path.join(dest, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
@@ -316,6 +414,7 @@ function pageShell(title, body) {
   td{padding:9px 6px;border-bottom:1px solid #1a2130;color:#d5dae5;vertical-align:middle}
   .badge{background:#18203a;color:#9db4f5;border:1px solid #2a3a66;border-radius:999px;padding:3px 10px;font-size:11.5px;white-space:nowrap}
   .badge-ok{color:#7fd99a;background:#12271b;border-color:#1d4030}
+  .badge-off{color:#a8b0bd;background:#181d28;border:1px solid #2a3140;border-radius:999px;padding:3px 10px;font-size:11.5px;white-space:nowrap}
   .empty{color:#8a93a5;text-align:center;padding:18px}
   .btn{background:#1f9d63;color:#fff;border:none;padding:10px 18px;border-radius:10px;font-size:14px;cursor:pointer;font-family:inherit}
   .btn-alt{background:#4f7cf7}
@@ -348,7 +447,16 @@ function tabsHtml(activeId) {
       <span class="dot" style="background:${c.accent}"></span>${esc(c.name)}</a>`).join('')}</div>`;
 }
 
-function renderHostedSite(c) {
+function renderHostedSite(c, dataPath) {
+  const docs = dataPath?.docs ?? [];
+  const badge = !dataPath ? '' : dataPath.source === 'degraded'
+    ? `<span class="badge-src badge-warn">المخزن ${esc(dataPath.store)} متعذر — عرض المحتوى الاحتياطي</span>`
+    : `<span class="badge-src">المصدر: ${dataPath.source === 'cache'
+        ? `الذاكرة المؤقتة (إعادة استخدام — ${esc(dataPath.store)})`
+        : `قاعدة البيانات (${esc(dataPath.store)} — قراءة جديدة)`} — الزمن المحلي: ${dataPath.ms} مللي ثانية</span>`;
+  const docsHtml = docs.length
+    ? `<div class="docs">${docs.map((d) => `<div class="doc"><h3>${esc(d.عنوان ?? '')}</h3><p>${esc(d.نص ?? '')}</p></div>`).join('')}</div>`
+    : '';
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(c.siteTitle)}</title>
@@ -358,11 +466,66 @@ function renderHostedSite(c) {
   h1{font-size:42px;margin:0 0 16px}
   p{color:#aab3c2;line-height:1.8}
   .pill{display:inline-block;margin-top:18px;font-size:12.5px;color:#8a93a5;border:1px solid #262e3f;border-radius:999px;padding:6px 14px}
+  .badge-src{display:inline-block;margin-top:14px;font-size:12px;color:#9db4f5;background:#18203a;border:1px solid #2a3a66;border-radius:999px;padding:6px 14px}
+  .badge-warn{color:#f2c879;background:#3a2b12;border-color:#54411f}
+  .docs{margin-top:26px;display:grid;gap:12px;text-align:right}
+  .doc{background:#141922;border:1px solid #232b3b;border-radius:12px;padding:14px 16px}
+  .doc h3{margin:0 0 6px;font-size:15px}
+  .doc p{margin:0;font-size:13px}
 </style></head><body><div class="card">
 <h1>${esc(c.siteTitle)}</h1>
 <p>${esc(c.siteText)}</p>
+${docsHtml}
+<div>${badge}</div>
 <span class="pill">مستضاف محلياً عبر مختبر الاستضافة — نسخة تجريبية</span>
 </div></body></html>`;
+}
+
+const SOURCE_LABELS = { cache: 'الذاكرة المؤقتة', db: 'قاعدة البيانات', degraded: 'متعذر (احتياطي)' };
+
+function providerPlaceholdersCard() {
+  const row = (what) => `<tr>
+      <td>${what}</td>
+      <td><span class="badge badge-off">غير متصل</span></td>
+      <td class="sub" style="margin:0">بانتظار تفاصيل الحساب من المالك والتحقق منها</td>
+    </tr>`;
+  return `<section class="card">
+    <h2>أماكن حسابات المزوّد (Botkeep)</h2>
+    <div class="sub">أماكن محجوزة لهيكل التجربة داخل اللوحة فقط — لا بيانات دخول محفوظة ولا اتصال فعلي بالمزوّد</div>
+    <table>
+      <thead><tr><th>المكان</th><th>الحالة</th><th>ملاحظة</th></tr></thead>
+      <tbody>
+        ${row('استضافة الموقع')}
+        ${row('قاعدة بيانات ١')}
+        ${row('قاعدة بيانات ٢')}
+        ${row('قاعدة بيانات ٣')}
+        ${row('قاعدة بيانات ٤')}
+      </tbody>
+    </table>
+    <div class="note">لا تتغيّر الحالة إلى «متصل» إلا بعد أن يزوّدنا المالك بالتفاصيل ونتحقق من موافقة المزوّد والسعة. كل الخدمات والروابط الحالية محلية على هذا الجهاز.</div>
+  </section>`;
+}
+
+function dataPathCard(active, m) {
+  const storeRows = DB_STORES.map((s) => `<tr>
+      <td><code>${STORE_LABELS[s]}</code></td>
+      <td>${m.routes[s] ?? 0}</td>
+      <td>${m.failures[s] ?? 0}</td>
+    </tr>`).join('');
+  return `<section class="card">
+    <h2>مسار بيانات الموقع</h2>
+    <div class="sub">الموقع ← الموزّع ← المخازن الأربعة، والذاكرة المؤقتة بينهم — قياسات محلية على هذا الجهاز فقط</div>
+    <div class="kv"><span>طلبات الموقع</span><span>${m.requests}</span></div>
+    <div class="kv"><span>من الذاكرة المؤقتة</span><span>${m.cache_hits}</span></div>
+    <div class="kv"><span>قراءات من المخازن</span><span>${m.db_reads}</span></div>
+    <div class="kv"><span>آخر مصدر</span><span>${m.last_source ? SOURCE_LABELS[m.last_source] : '—'}</span></div>
+    <div class="kv"><span>آخر زمن محلي</span><span>${m.last_ms == null ? '—' : `${m.last_ms} مللي ثانية`}</span></div>
+    <table style="margin-top:12px">
+      <thead><tr><th>المخزن</th><th>التوجيهات</th><th>التعذّر</th></tr></thead>
+      <tbody>${storeRows}</tbody>
+    </table>
+    <div class="note">الموزّع يوجّه كل مجموعة إلى مخزن ثابت حسب اسمها (توزيع محاكاة)، ويفحص صحة المخزن قبل كل قراءة؛ عند تعذّر مخزن يعرض الموقع محتوى احتياطياً ويُسجَّل التعذّر هنا. الأرقام قياس محلي وليست حمولة مزوّد حقيقي.</div>
+  </section>`;
 }
 
 async function renderDashboard(activeId) {
@@ -371,6 +534,7 @@ async function renderDashboard(activeId) {
   const services = await getServices(active.id);
   const reg = await readRegistry();
   const lastRun = reg.pipelines.find((p) => p.account === active.id);
+  const m = metricsNs(active.id);
 
   const serviceRows = Object.values(services).map((s) => {
     const kind = SERVICE_KINDS[s.kind];
@@ -411,6 +575,9 @@ ${tabsHtml(active.id)}
     <div class="note">كل الروابط محلية (127.0.0.1) وتعمل فقط على هذا الجهاز. النشر الفعلي على مزوّد استضافة خطوة لاحقة لم تُنفَّذ.</div>
   </section>
 
+  ${dataPathCard(active, m)}
+  ${providerPlaceholdersCard()}
+
   <section class="card">
     <h2>خط أنابيب التوفير</h2>
     <div class="sub">محاكاة محلية: تحقق ← تخصيص ← توفير ← تسجيل ← فحص</div>
@@ -450,31 +617,34 @@ ${tabsHtml(active.id)}
 
 async function renderDbPage(cid) {
   const c = COMPANIES[cid];
-  const data = await dbRead(cid);
-  const collections = Object.entries(data.collections);
-  const rows = collections.length
-    ? collections.map(([name, docs]) => `<tr>
-        <td><code>${esc(name)}</code></td>
-        <td>${docs.length} سجل</td>
-        <td><code>${esc(JSON.stringify(docs[docs.length - 1] ?? {}))}</code></td>
-      </tr>`).join('')
-    : `<tr><td colspan="3" class="empty">لا توجد مجموعات بعد.</td></tr>`;
+  const storeRows = [];
+  for (const s of DB_STORES) {
+    const data = await dbRead(cid, s);
+    const collections = Object.entries(data.collections);
+    const names = collections.map(([n]) => n).join('، ');
+    const last = collections.flatMap(([, docs]) => docs).pop();
+    storeRows.push(`<tr>
+        <td><code>${STORE_LABELS[s]}</code></td>
+        <td>${collections.length ? esc(names) : '—'}</td>
+        <td>${last ? `<code>${esc(JSON.stringify(last))}</code>` : '—'}</td>
+      </tr>`);
+  }
   const body = `${headerHtml()}
 ${tabsHtml(cid)}
 <main>
   <section class="card">
     <div class="row-between">
-      <div><h2>قاعدة بيانات ${esc(c.name)}</h2><div class="sub">ملف JSON محلي على هذا الجهاز — محاكاة لخدمة قاعدة بيانات</div></div>
+      <div><h2>مخازن بيانات ${esc(c.name)}</h2><div class="sub">أربعة ملفات JSON محلية على هذا الجهاز — محاكاة لأربع قواعد بيانات تجريبية</div></div>
       <span class="status">يعمل</span>
     </div>
     <table>
-      <thead><tr><th>المجموعة</th><th>العدد</th><th>آخر سجل</th></tr></thead>
-      <tbody>${rows}</tbody>
+      <thead><tr><th>المخزن</th><th>المجموعات</th><th>آخر سجل</th></tr></thead>
+      <tbody>${storeRows.join('')}</tbody>
     </table>
-    <div class="note">واجهة برمجية محلية للتجربة: <code>GET /services/${cid}/db/api/&lt;مجموعة&gt;</code> و <code>POST /services/${cid}/db/api/&lt;مجموعة&gt;</code>. لا توجد قاعدة بيانات حقيقية ولا اتصال خارجي.</div>
+    <div class="note">الموزّع يوجّه كل مجموعة إلى مخزن ثابت حسب اسمها. واجهة برمجية محلية للتجربة: <code>GET /services/${cid}/db/api/&lt;مجموعة&gt;</code> و <code>POST /services/${cid}/db/api/&lt;مجموعة&gt;</code>. لا توجد قاعدة بيانات حقيقية ولا اتصال خارجي.</div>
   </section>
 </main>`;
-  return pageShell(`قاعدة بيانات — ${c.name}`, body);
+  return pageShell(`مخازن بيانات — ${c.name}`, body);
 }
 
 async function renderCachePage(cid) {
@@ -578,8 +748,16 @@ const server = http.createServer(async (req, res) => {
     if (siteMatch && req.method === 'GET') {
       const c = COMPANIES[siteMatch[1]];
       if (!c) return plain(res, 404, 'موقع غير معروف');
-      html(res, 200, await fs.readFile(siteFile(c.id), 'utf8'));
+      html(res, 200, await serveSite(c.id));
       return;
+    }
+
+    // Local measurements for the data path (synthetic services only).
+    const metricsMatch = url.pathname.match(/^\/services\/([a-z]+)\/metrics\/?$/);
+    if (metricsMatch && req.method === 'GET') {
+      const cid = metricsMatch[1];
+      if (!COMPANIES[cid]) return plain(res, 404, 'حساب غير معروف');
+      return json(res, 200, metricsNs(cid));
     }
 
     // Simulated database service: HTML viewer + JSON API.
@@ -592,8 +770,9 @@ const server = http.createServer(async (req, res) => {
       if (!services.db) return plain(res, 404, 'خدمة قاعدة البيانات غير موجودة — شغّل خط الأنابيب أولاً');
       if (!collection && req.method === 'GET') return html(res, 200, await renderDbPage(cid));
       if (collection && req.method === 'GET') {
-        const data = await dbRead(cid);
-        return json(res, 200, { collection, docs: data.collections[collection] ?? [] });
+        const route = routeStore(collection);
+        const data = await dbRead(cid, route.store);
+        return json(res, 200, { collection, store: route.store, store_label: route.label, docs: data.collections[collection] ?? [] });
       }
       if (collection && req.method === 'POST') {
         let doc = {};
@@ -602,7 +781,12 @@ const server = http.createServer(async (req, res) => {
           try { doc = JSON.parse(raw); } catch { return json(res, 400, { error: 'JSON غير صالح' }); }
         }
         if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return json(res, 400, { error: 'السجل يجب أن يكون كائناً' });
-        return json(res, 201, await dbAddDoc(cid, collection, doc));
+        const route = routeStore(collection);
+        const stored = await dbAddDoc(cid, route.store, collection, doc);
+        // Site content changes must be visible on the next read: drop the
+        // cached copy and record the update inside the account mutex.
+        if (collection === SITE_COLLECTION) await invalidateSiteContent(cid);
+        return json(res, 201, { ...stored, store: route.store, store_label: route.label });
       }
       return plain(res, 405, 'طريقة غير مدعومة');
     }

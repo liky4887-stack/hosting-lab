@@ -20,6 +20,10 @@ Keep the four-process experiment and the two synthetic tenant sites. Use the rep
 3. Metrics record measured request count and timing; the dashboard reports gateway processing, while the standalone test records client round-trip latency. Test results are in `run-results.json`. This is no evidence of production throughput.
 4. All four processes are on one machine and rely on loopback and a shared per-run marker. The selector can intentionally choose either fake identity, so it is not authentication, a security review, or a workload sandbox.
 
+### Update, same day (second slice)
+
+The panel now wires each synthetic site through a local distributor and cache to four named per-account JSON stores, mirroring the trial layout (one site host, four database slots) without any provider contact. Provider accounts exist only as clearly disconnected placeholders in the dashboard: no stored credentials, no connection, no claim about real capacity. Store health is checked per routed read; a broken store serves a local fallback and is recorded as a failure, never another account's data. Data-path numbers are local measurements only.
+
 ## Next milestones and gates
 
 - **Reproducibility:** Keep an offline one-command verification wrapper as the next change. Preserve 4/4 service health, both authorized cases, both anonymous denials, both cross-tenant denials, and benchmark consistency. Keep the two fixture sites while decisions are still reversible.
