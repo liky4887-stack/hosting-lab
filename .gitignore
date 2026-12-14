@@ -1,5 +1,14 @@
+# Local runtime data: synthetic hosted sites and generated backup snapshots.
+# These are recreated on first run and must never be committed.
+data/
+
+# Env and dependencies
 .env
 .env.*
 node_modules/
 *.log
 new-results.json
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

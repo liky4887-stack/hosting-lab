@@ -1,17 +1,41 @@
-# مختبر الاستضافة | Hosting Lab
+# مختبر الاستضافة (Hosting Lab)
 
-**أول خطوة: موقع واحد على سيرفر واحد.** هذه معاينة محلية لمحمصة أطلس، شركة وهمية. لا تسجيل أو طلبات أو مدفوعات أو بيانات شركات حقيقية.
+نموذج أولي **محلي فقط** لمنصة استضافة متعددة الحسابات: كل حساب (شركة وهمية) عنده
+خدمة موقع ثابت واحدة، رابط موقع محلي، مؤشرات سيرفر محاكاة، ونسخ احتياطية على
+نفس الجهاز.
 
-## تشغيل المعاينة
+> **حدود النموذج:** الشركات والحسابات وهمية بالكامل. لا يوجد توفير خوادم حقيقي،
+> ولا نشر على أي مزوّد استضافة، ولا نسخ احتياطي يغادر هذا الجهاز، ولا بيانات
+> حقيقية لأي شركة.
 
-Requires Node.js 22. In this folder, run `node server.mjs` and open `http://127.0.0.1:7200/` on the same computer. No package installation. Ctrl+C stops the preview. Run `node test.mjs` to start a separate local test instance and verify the six cases in `run-results.json`.
+## التشغيل
 
-## Cache experiment
+يتطلب Node.js 22 فقط، بدون أي حزم خارجية:
 
-A single process loads the HTML and CSS when it starts. Normal CSS requests return a 2,153-byte body in this version. A conditional CSS request with the matching ETag returns 304 and no response body; outdated validators get fresh CSS. HTML does not use this cache. The comparison measures the response body only, not headers or round-trip latency. No Redis, CDN, or extra server. See [MDN HTTP Caching](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching).
+```bash
+node server.mjs
+```
 
-## Sequence
+ثم افتح http://127.0.0.1:7300/ على نفس الجهاز.
 
-1. Review this one-site preview locally. The private repository is source storage only, not a deployment. Do not enable Pages or connect a host based on this preview.
-2. If scaling becomes a goal, benchmark an actual bottleneck first. Do not add a cache for tenant-sensitive or private data by default. Revisit persistent data and multi-tenant controls before any real onboarding.
-3. [Earlier four-process lab research](research/multi-tenant-lab.md) describes a separate two-fixture experiment, not the first-site implementation. Its local benchmark is separate and cannot predict the capacity of this site or a real host.
+## الاختبارات
+
+```bash
+node test.mjs
+```
+
+ستة اختبارات محلية: لوحة التحكم، الحساب الثاني، رابط الموقع المستضاف، إنشاء
+نسخة احتياطية، رفض حساب غير معروف (404)، ورفض موقع غير معروف (404).
+
+## البنية
+
+- `server.mjs` — السيرفر كله: لوحة التحكم، المواقع المستضافة، والنسخ الاحتياطي.
+- `test.mjs` — الاختبارات المحلية.
+- `data/` — بيانات وقت التشغيل (مواقع وهمية مولّدة ولقطات النسخ الاحتياطي).
+  مجلد محلي فقط ومستبعد من Git عبر `.gitignore`.
+
+## ما ليس في هذا النموذج
+
+- لا تسجيل في Botkeep أو أي مزوّد استضافة ولا نشر فعلي.
+- لا حسابات أو شركات حقيقية.
+- قراءات المعالج/الذاكرة/التخزين قيم محاكاة لتصميم لوحة المراقبة فقط.
