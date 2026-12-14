@@ -646,7 +646,7 @@ function pageShell(title, body) {
   .overview{max-width:1180px;margin:auto;grid-template-columns:1.15fr 1fr}.overview .card:first-child{grid-row:span 2}
   .full{grid-column:1/-1}.table-scroll{overflow:auto}.actions form{display:inline-block;margin:3px} .card{min-width:0}.sub,.note{line-height:1.65}.note{color:#9aa5b8}
   input{padding:8px 10px;background:#0b0e13;color:#eef1f6;border:1px solid #3b465c;border-radius:8px;font:inherit;max-width:100%} label{color:#c6cdda;line-height:2}
-  @media (max-width:720px){header,main,.tabs{padding-right:12px;padding-left:12px}main,.overview{grid-template-columns:minmax(0,1fr)}.card{padding:14px}.overview .card:first-child{grid-row:auto} .table-scroll table{min-width:550px} th,td{overflow-wrap:anywhere}.badge{white-space:normal}}
+  @media (max-width:720px){header,main,.tabs{padding-right:12px;padding-left:12px}main,.overview{grid-template-columns:minmax(0,1fr)}.card{padding:14px}.overview .card:first-child{grid-row:auto} .table-scroll table{min-width:550px} th,td{overflow-wrap:anywhere}.badge{white-space:nowrap;padding-inline:6px}}
 </style></head><body>
 <div class="banner">نموذج محلي تجريبي — الشركات والخدمات وهمية، وخط الأنابيب محاكاة على هذا الجهاز فقط: لا توفير خوادم حقيقي ولا بيانات حقيقية.</div>
 ${body}
