@@ -41,3 +41,7 @@ The panel now wires each synthetic site through a local distributor and cache to
 - [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits): Pages is not allowed as free hosting for commercial SaaS or an online business. This project uses source control only.
 
 Provider allocation, pricing and availability can change. No live provisioning or production readiness was verified or implied by the local test.
+
+## Current implementation supersedes the earlier experiment
+
+The default app has no customer tenants and shows five disconnected infrastructure slots. The two synthetic companies are test-only. Per-record sharding with four local stores, per-company aggregate cache, synthetic alerts, independent checkpoint restores, and complete per-company gzip checkpoints are covered in the current test suite. Source and fixed fixtures can be versioned; customer repositories are not connected and operational data stays outside Git. The scaling reference's vertical scaling, read replicas and single-server table partitioning are not implemented. No external deployment or production readiness is claimed here.

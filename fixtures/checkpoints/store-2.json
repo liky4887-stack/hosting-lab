@@ -1,0 +1,28 @@
+{
+  "checkpoint_id": "fixture-v1-store-2",
+  "slot": "store-2",
+  "tenants": {
+    "nour": {
+      "collections": {
+        "محتوى_الموقع": [
+          {
+            "id": "fixture-nour-2-0",
+            "عنوان": "استرجاع nour · مخزن 2",
+            "نص": "سجل اختبار وهمي ثابت"
+          }
+        ]
+      }
+    },
+    "madar": {
+      "collections": {
+        "محتوى_الموقع": [
+          {
+            "id": "fixture-madar-2-3",
+            "عنوان": "استرجاع madar · مخزن 2",
+            "نص": "سجل اختبار وهمي ثابت"
+          }
+        ]
+      }
+    }
+  }
+}

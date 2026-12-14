@@ -7,36 +7,65 @@
 import http from 'node:http';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const DATA = path.join(ROOT, 'data');
+const DATA = path.resolve(process.env.LAB_DATA_DIR || path.join(ROOT, 'data'));
 const PORT = Number(process.env.PORT) || 7300;
 const MAX_BODY = 64 * 1024;
 
-// Synthetic accounts. No real company data anywhere in this project.
-const COMPANIES = {
-  nour: {
-    id: 'nour',
-    name: 'شركة النور للتجارة',
+// Hosted tenant companies. The dashboard starts EMPTY by default: no company
+// is pre-populated. Tenants are added at runtime (form or local API) and
+// persist in the local registry across restarts. Tests create two synthetic
+// companies to exercise the flow; all data stays fictional.
+const COMPANIES = Object.create(null);
+const ACCENTS = ['#f2b544', '#5ec4b6', '#9a5cf5', '#4f7cf7', '#f5765e'];
+async function loadTenants() {
+  const reg = await readRegistry();
+  for (const [cid, account] of Object.entries(reg.accounts)) {
+    if (account.profile) COMPANIES[cid] = account.profile;
+  }
+}
+const safeTenant = id => typeof id === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(id) && id !== 'constructor';
+const safeRepo = repo => typeof repo === 'string' && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/.test(repo) && !repo.includes('..');
+const safeBranch = branch => typeof branch === 'string' && /^data-[a-z0-9][a-z0-9-]{0,49}$/.test(branch);
+async function addTenant({ id, name, siteTitle, siteText, accent, repo, branch }) {
+  if (typeof name !== 'string' || !name.trim() || name.length > 120) { const e = new Error('اسم الشركة مطلوب'); e.status = 400; throw e; }
+  const cid = id === undefined ? `co-${randomUUID().slice(0, 12)}` : id;
+  if (!safeTenant(cid)) throw Object.assign(new Error('معرّف غير صالح'), { status: 400 });
+  if (COMPANIES[cid]) { const e = new Error('الحساب موجود مسبقاً'); e.status = 409; throw e; }
+  repo ||= `demo-lab/${cid}`;
+  branch ||= 'data-checkpoints';
+  if (!safeRepo(repo) || !safeBranch(branch)) throw error(400, 'عنوان الريبو أو فرع البيانات غير صالح');
+  if (Object.values(COMPANIES).some(c => c.checkpoint_target?.repo.toLowerCase() === repo.toLowerCase() && c.id !== cid)) throw error(409, 'هذا الريبو مخصص لشركة أخرى');
+  const h = [...cid].reduce((a, ch) => a + ch.codePointAt(0), 0);
+  const profile = {
+    id: cid,
+    name: name.trim(),
+    checkpoint_target: {repo, branch},
     tag: 'حساب وهمي',
     plan: 'خطة تجريبية',
-    siteTitle: 'النور للتجارة',
-    siteText: 'موقع تجريبي مستضاف محلياً داخل مختبر الاستضافة.',
-    accent: '#f2b544',
-    usage: { cpu: 12, ram: 34, disk: 18 }, // simulated percentages
-  },
-  madar: {
-    id: 'madar',
-    name: 'شركة المدار التقنية',
-    tag: 'حساب وهمي',
-    plan: 'خطة تجريبية',
-    siteTitle: 'المدار التقنية',
-    siteText: 'صفحة وهمية لاختبار فكرة الاستضافة متعددة الحسابات.',
-    accent: '#5ec4b6',
-    usage: { cpu: 7, ram: 22, disk: 9 },
-  },
-};
+    siteTitle: siteTitle || name,
+    siteText: siteText || 'موقع تجريبي مستضاف محلياً داخل مختبر الاستضافة.',
+    accent: accent && /^#[0-9a-fA-F]{6}$/.test(accent) ? accent : ACCENTS[h % ACCENTS.length],
+    usage: { cpu: 5 + (h % 15), ram: 15 + (h % 25), disk: 5 + (h % 15) }, // simulated percentages
+  };
+  const reg = await readRegistry();
+  reg.accounts[cid] ??= { services: {} };
+  reg.accounts[cid].profile = profile;
+  reg.accounts[cid].services.site ??= {
+    kind: 'site', status: 'يعمل', created_at: new Date().toISOString(), note: SERVICE_KINDS.site.note,
+  };
+  await fs.mkdir(path.dirname(siteFile(cid)), { recursive: true });
+  await fs.mkdir(backupsDir(cid), { recursive: true });
+  await Promise.all([0,1].map(i => fs.writeFile(siteFile(cid,i), renderHostedSite(profile), 'utf8')));
+  await writeRegistry(reg);
+  COMPANIES[cid] = profile;
+  return profile;
+}
 
 // Service kinds the simulated pipeline can provision. All local, none real.
 const SERVICE_KINDS = {
@@ -48,13 +77,105 @@ const PIPELINE_KINDS = ['db', 'cache'];
 const STAGES = ['التحقق', 'تخصيص الموارد', 'التوفير', 'التسجيل', 'الفحص'];
 
 const backupsDir = (cid) => path.join(DATA, 'backups', cid);
-const siteFile = (cid) => path.join(DATA, 'sites', cid, 'index.html');
+const siteFile = (cid, origin = 0) => path.join(DATA, 'sites', cid, `origin-${origin + 1}.html`);
 // Four named data stores per account, standing in for the four database
 // slots of the trial layout. Each store is one local JSON file.
 const DB_STORES = ['store-1', 'store-2', 'store-3', 'store-4'];
 const STORE_LABELS = { 'store-1': 'مخزن-١', 'store-2': 'مخزن-٢', 'store-3': 'مخزن-٣', 'store-4': 'مخزن-٤' };
-const dbFile = (cid, store) => path.join(DATA, 'db', cid, `${store}.json`);
+const dbFile = (cid, store, generation = 1) => path.join(DATA, 'db', cid, generation === 1 ? `${store}.json` : `${store}.g${generation}.json`);
+const atomicJson = async (file, value) => {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try { await fs.writeFile(tmp, JSON.stringify(value, null, 2), 'utf8'); await fs.rename(tmp, file); }
+  finally { await fs.rm(tmp,{ force: true }); }
+};
+const error = (status, message) => Object.assign(new Error(message), { status });
 const registryFile = () => path.join(DATA, 'registry.json');
+
+// ------------------------------------------------- provider slots (synthetic)
+// The four database slots are OUR hosting company's provider-side accounts
+// (the trial layout: one site-host account + four database accounts at the
+// provider), not customer tenants. The hosted companies (nour/madar) are
+// tenants whose data is partitioned per account inside each slot's files.
+// Replacing a slot swaps our provider-side account; tenant data resumes
+// from the slot's last checkpoint. All metadata below is simulated.
+const PROVIDER_SLOTS = DB_STORES.map((store, i) => ({ store, label: `قاعدة بيانات ${['١', '٢', '٣', '٤'][i]}` }));
+const TRIAL_DAYS = 30;
+// Synthetic seed: one slot near expiry (store-1, 3 days left), one under
+// simulated memory pressure (store-2, 88% RAM) so alert states are visible.
+const SLOT_SEED = {
+  'store-1': { days_ago: 27, ram: 41, disk: 33 },
+  'store-2': { days_ago: 10, ram: 88, disk: 47 },
+  'store-3': { days_ago: 2, ram: 55, disk: 21 },
+  'store-4': { days_ago: 15, ram: 23, disk: 62 },
+};
+// Synthetic site-hosting accounts of our own company. The site's address in
+// the lab stays the same whichever origin account serves it.
+const SITE_ORIGINS = ['حساب استضافة-١', 'حساب استضافة-٢'];
+const providerFile = () => path.join(DATA, 'provider.json');
+const checkpointsDir = (slot) => path.join(DATA, 'checkpoints', slot);
+const toArNum = (n) => String(n).replace(/[0-9]/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]);
+
+async function readProvider() {
+  try {
+    return JSON.parse(await fs.readFile(providerFile(), 'utf8'));
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+    return { slots: {}, site_origins: {}, swaps: [] };
+  }
+}
+async function writeProvider(p) {
+  await atomicJson(providerFile(), p);
+}
+async function ensureProvider() {
+  const p = await readProvider();
+  for (const { store } of PROVIDER_SLOTS) {
+    p.slots[store] ??= {
+      status: 'يعمل',
+      generation: 1,
+      trial_days: TRIAL_DAYS,
+      started_at: new Date(Date.now() - SLOT_SEED[store].days_ago * 86400000).toISOString(),
+      usage: { ram: SLOT_SEED[store].ram, disk: SLOT_SEED[store].disk },
+      checkpoints: [],
+      replaced_at: null,
+      resumed_from: null,
+    };
+  }
+  p.site_host ??= { trial_days: TRIAL_DAYS, started_at: new Date(Date.now()-25*86400000).toISOString(), usage: {ram: 91, disk: 42} };
+  for (const cid of Object.keys(COMPANIES)) p.site_origins[cid] ??= SITE_ORIGINS[0];
+  await writeProvider(p);
+}
+function slotExpiry(slot) {
+  const remaining = new Date(slot.started_at).getTime() + slot.trial_days * 86400000 - Date.now();
+  return {
+    days_left: Math.ceil(remaining / 86400000), expired: remaining <= 0,
+    ends_at: new Date(new Date(slot.started_at).getTime() + slot.trial_days * 86400000).toISOString(),
+  };
+}
+// Synthetic alert rules: free trial ending (<=7 days warning, <=2 critical,
+// elapsed expiry) and simulated resource pressure (RAM/disk >= 85%).
+function computeAlerts(p) {
+  const alerts = [];
+  for (const { store, label } of [...PROVIDER_SLOTS, { store: 'site-host', label: 'استضافة المواقع' }]) {
+    const s = store === 'site-host' ? p.site_host : p.slots[store];
+    if (!s) continue;
+    const { days_left, expired } = slotExpiry(s);
+    if (expired) {
+      alerts.push({ slot: store, slot_label: label, kind: 'expiry', level: 'منتهي', text: 'انتهت الفترة المجانية في المحاكاة' });
+    } else if (days_left <= 2) {
+      alerts.push({ slot: store, slot_label: label, kind: 'expiry', level: 'حرج', text: `الفترة المجانية تنتهي خلال ${toArNum(days_left)} يوم — جهّز حساباً بديلاً` });
+    } else if (days_left <= 7) {
+      alerts.push({ slot: store, slot_label: label, kind: 'expiry', level: 'تحذير', text: `الفترة المجانية تنتهي خلال ${toArNum(days_left)} أيام` });
+    }
+    if (s.usage.ram >= 85) {
+      alerts.push({ slot: store, slot_label: label, kind: 'resource', level: s.usage.ram >= 95 ? 'حرج' : 'تحذير', text: `ضغط ذاكرة (RAM) محاكى وصل ${toArNum(s.usage.ram)}٪` });
+    }
+    if (s.usage.disk >= 85) {
+      alerts.push({ slot: store, slot_label: label, kind: 'resource', level: s.usage.disk >= 95 ? 'حرج' : 'تحذير', text: `ضغط تخزين محاكى وصل ${toArNum(s.usage.disk)}٪` });
+    }
+  }
+  return alerts;
+}
 
 // ---------------------------------------------------------------- registry
 // The registry records which simulated services exist per account and the
@@ -62,13 +183,13 @@ const registryFile = () => path.join(DATA, 'registry.json');
 async function readRegistry() {
   try {
     return JSON.parse(await fs.readFile(registryFile(), 'utf8'));
-  } catch {
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
     return { accounts: {}, pipelines: [] };
   }
 }
 async function writeRegistry(reg) {
-  await fs.mkdir(DATA, { recursive: true });
-  await fs.writeFile(registryFile(), JSON.stringify(reg, null, 2), 'utf8');
+  await atomicJson(registryFile(), reg);
 }
 async function getServices(cid) {
   const reg = await readRegistry();
@@ -78,45 +199,48 @@ async function getServices(cid) {
 // ------------------------------------------------------------ mini database
 // Tiny file-backed JSON document stores per account. They stand in for real
 // database services so the panel flow can be tested without any provisioning.
-async function dbRead(cid, store) {
-  try {
-    return JSON.parse(await fs.readFile(dbFile(cid, store), 'utf8'));
-  } catch {
-    return { collections: {} };
+async function dbRead(cid, store, generation) {
+  const data = JSON.parse(await fs.readFile(dbFile(cid, store, generation), 'utf8'));
+  validateRecords(data, store);
+  return data;
+}
+function validateRecords(data, store) {
+  if (!data?.collections || Object.getPrototypeOf(data.collections) !== Object.prototype) throw new Error('invalid shard');
+  for (const [name, docs] of Object.entries(data.collections)) {
+    if (!Array.isArray(docs) || docs.some(d => !d || typeof d.id !== 'string' || routeStore(name, d.id) !== store) ||
+      new Set(docs.map(d => d.id)).size !== docs.length) throw new Error('invalid shard records');
   }
 }
-async function dbWrite(cid, store, data) {
-  await fs.mkdir(path.dirname(dbFile(cid, store)), { recursive: true });
-  await fs.writeFile(dbFile(cid, store), JSON.stringify(data, null, 2), 'utf8');
-}
-async function dbAddDoc(cid, store, collection, doc) {
-  const data = await dbRead(cid, store);
-  data.collections[collection] ??= [];
-  const stored = { id: `${collection}-${data.collections[collection].length + 1}`, ...doc };
-  data.collections[collection].push(stored);
-  await dbWrite(cid, store, data);
-  return stored;
-}
-
-// -------------------------------------------------------------- distributor
-// Synthetic routing layer (الموزّع): every collection is assigned to one of
-// the four stores by a deterministic hash of its name, and every read/write
-// of that collection goes through that assignment. Store health is checked
-// on each routed read so a broken store degrades safely instead of serving
-// another account's data or a stale cache entry.
-function routeStore(collection) {
+function routeStore(collection, id) {
   let h = 0;
-  for (const ch of String(collection)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
-  const store = DB_STORES[h % DB_STORES.length];
-  return { store, label: STORE_LABELS[store] };
+  for (const ch of `${collection}:${id}`) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return DB_STORES[h % DB_STORES.length];
 }
-async function storeHealth(cid, store) {
-  try {
-    JSON.parse(await fs.readFile(dbFile(cid, store), 'utf8'));
-    return { ok: true };
-  } catch {
-    return { ok: false };
-  }
+async function readCollection(cid, collection, provider) {
+  const results = await Promise.allSettled(DB_STORES.map(async (store) => {
+    const data = await dbRead(cid, store, provider.slots[store].generation);
+    return Object.hasOwn(data.collections, collection) ? data.collections[collection] : [];
+  }));
+  const missing = DB_STORES.filter((_, i) => results[i].status === 'rejected');
+  return { missing, docs: results.flatMap(r => r.status === 'fulfilled' ? r.value : []).sort((a,b) => a.id.localeCompare(b.id)) };
+}
+const versions = new Map();
+function invalidateContent(cid) {
+  versions.set(cid, (versions.get(cid) ?? 0) + 1);
+  cacheNs(cid).delete(SITE_CACHE_KEY);
+}
+async function dbAddDoc(cid, collection, doc) {
+  const stored = { ...doc, id: randomUUID() };
+  const store = routeStore(collection, stored.id);
+  await withLock(`slot:${store}`, async () => {
+    const generation = (await readProvider()).slots[store].generation;
+    const data = await dbRead(cid, store, generation);
+    const docs = Object.hasOwn(data.collections, collection) ? data.collections[collection] : [];
+    Object.defineProperty(data.collections, collection, { value: [...docs, stored], writable: true, enumerable: true, configurable: true });
+    await atomicJson(dbFile(cid, store, generation), data);
+    if (collection === SITE_COLLECTION) invalidateContent(cid);
+  });
+  return { stored, store };
 }
 
 // ---------------------------------------------------------------- mini cache
@@ -172,58 +296,50 @@ const SITE_CACHE_KEY = 'site:content';
 const SITE_CACHE_TTL = 30000;
 // Per-account local measurements for the data path. Numbers describe this
 // machine's synthetic services only, never a real provider's load.
-const metrics = new Map(); // cid -> { requests, cache_hits, cache_misses, db_reads, routes, failures, last_source, last_store, last_ms }
+const metrics = new Map(); // cid -> { requests, cache_hits, cache_misses, db_reads, routes, failures, last_source, last_ms }
 function metricsNs(cid) {
   if (!metrics.has(cid)) {
-    metrics.set(cid, { requests: 0, cache_hits: 0, cache_misses: 0, db_reads: 0, routes: {}, failures: {}, last_source: null, last_store: null, last_ms: null });
+    metrics.set(cid, { requests: 0, cache_hits: 0, cache_misses: 0, db_reads: 0, routes: {}, failures: {}, last_source: null, last_ms: null });
   }
   return metrics.get(cid);
 }
 async function loadSiteContent(cid) {
   const m = metricsNs(cid);
   m.requests += 1;
-  const route = routeStore(SITE_COLLECTION);
-  m.last_store = route.store;
-  m.routes[route.store] = (m.routes[route.store] ?? 0) + 1;
   const t0 = performance.now();
-  const health = await storeHealth(cid, route.store);
-  if (!health.ok) {
-    m.failures[route.store] = (m.failures[route.store] ?? 0) + 1;
-    m.last_source = 'degraded';
-    m.last_ms = Math.round((performance.now() - t0) * 100) / 100;
-    return { docs: [], source: 'degraded', store: route.label };
+  const v = versions.get(cid) ?? 0;
+  const provider = await readProvider();
+  const identity = DB_STORES.map(store => provider.slots[store].generation).join(':');
+  const prior = cacheGet(cid, SITE_CACHE_KEY);
+  for (const store of DB_STORES) m.routes[store] = (m.routes[store] ?? 0) + 1;
+  // Check every shard before serving a cached aggregate. Reads use a
+  // single generation map so an in-flight switch never mixes generations.
+  const health = await Promise.allSettled(DB_STORES.map(store => fs.stat(dbFile(cid, store, provider.slots[store].generation))));
+  const stamps = health.every(r => r.status === 'fulfilled') ? health.map(r => `${r.value.ino}:${r.value.mtimeMs}:${r.value.size}`).join(':') : null;
+  let source, docs;
+  if (stamps && prior.hit && prior.value.identity === identity && prior.value.stamps === stamps && v === (versions.get(cid) ?? 0)) {
+    source = 'cache'; docs = prior.value.docs; m.cache_hits++;
+  } else {
+    m.cache_misses++;
+    m.db_reads += DB_STORES.length;
+    const combined = await readCollection(cid, SITE_COLLECTION, provider);
+    for (const store of combined.missing) m.failures[store] = (m.failures[store] ?? 0) + 1;
+    source = combined.missing.length ? 'degraded' : 'db';
+    docs = source === 'degraded' ? [] : combined.docs;
+    if (source === 'db' && stamps && v === (versions.get(cid) ?? 0)) cacheSet(cid, SITE_CACHE_KEY, { docs, identity, stamps }, SITE_CACHE_TTL);
   }
-  const cached = cacheGet(cid, SITE_CACHE_KEY);
-  if (cached.hit) {
-    m.cache_hits += 1;
-    m.last_source = 'cache';
-    m.last_ms = Math.round((performance.now() - t0) * 100) / 100;
-    return { docs: cached.value, source: 'cache', store: route.label };
-  }
-  m.cache_misses += 1;
-  m.db_reads += 1;
-  const data = await dbRead(cid, route.store);
-  const docs = data.collections[SITE_COLLECTION] ?? [];
-  cacheSet(cid, SITE_CACHE_KEY, docs, SITE_CACHE_TTL);
-  m.last_source = 'db';
+  m.last_source = source;
   m.last_ms = Math.round((performance.now() - t0) * 100) / 100;
-  return { docs, source: 'db', store: route.label };
+  return { docs, source, store: 'المخازن الأربعة' };
 }
-async function invalidateSiteContent(cid) {
-  cacheNs(cid).delete(SITE_CACHE_KEY);
-  await cacheBump(cid, 'تحديثات_الموقع');
-}
-// What the hosted site currently serves: a dynamic page wired through the
-// distributor and cache when the account has data stores, the static seed
-// file otherwise.
-async function serveSite(cid) {
-  const c = COMPANIES[cid];
+async function serveSite(cid, originIndex = 0) {
   const services = await getServices(cid);
+  const shell = await fs.readFile(siteFile(cid, originIndex), 'utf8');
   if (services.db) {
-    const { docs, source, store } = await loadSiteContent(cid);
-    return renderHostedSite(c, { docs, source, store, ms: metricsNs(cid).last_ms });
+    const data = await loadSiteContent(cid);
+    return shell.replace('<!--LAB_CONTENT-->', () => renderSiteContent({ ...data, ms: metricsNs(cid).last_ms }));
   }
-  return fs.readFile(siteFile(cid), 'utf8');
+  return shell;
 }
 
 // ------------------------------------------------------------------ pipeline
@@ -231,7 +347,7 @@ async function serveSite(cid) {
 // verify. Produces local artifacts only; no external calls anywhere.
 async function runPipeline(cid, kind) {
   const run = {
-    id: `run-${Date.now()}`,
+    id: `run-${randomUUID()}`,
     account: cid,
     kind,
     started_at: new Date().toISOString(),
@@ -266,13 +382,14 @@ async function runPipeline(cid, kind) {
   });
   await stage('التوفير', async () => {
     if (kind === 'db') {
-      for (const s of DB_STORES) await dbWrite(cid, s, { collections: {} });
-      const notes = routeStore('ملاحظات');
-      await dbAddDoc(cid, notes.store, 'ملاحظات', { نص: 'سجل تجريبي أنشأه خط الأنابيب' });
-      const site = routeStore(SITE_COLLECTION);
-      await dbAddDoc(cid, site.store, SITE_COLLECTION, {
+      await Promise.all(DB_STORES.map(store => withLock(`slot:${store}`, async () => {
+        const g = (await readProvider()).slots[store].generation;
+        await atomicJson(dbFile(cid, store, g), { collections: {} });
+      })));
+      await dbAddDoc(cid, 'ملاحظات', { نص: 'سجل تجريبي أنشأه خط الأنابيب' });
+      await dbAddDoc(cid, SITE_COLLECTION, {
         عنوان: `إعلان ${COMPANIES[cid].siteTitle} التجريبي`,
-        نص: 'محتوى وهمي أنشأه خط الأنابيب؛ يُقرأ من المخزن عبر الموزّع والذاكرة المؤقتة.',
+        نص: 'محتوى وهمي أنشأه خط الأنابيب؛ يُقرأ من المخازن عبر الموزّع والذاكرة المؤقتة.',
       });
       return 'أنشأ أربعة مخازن JSON محلية مع سجل تجريبي ومحتوى موقع وهمي';
     }
@@ -281,23 +398,14 @@ async function runPipeline(cid, kind) {
   });
   let record;
   await stage('التسجيل', async () => {
-    const reg = await readRegistry();
-    reg.accounts[cid] ??= { services: {} };
     record = { kind, status: 'يعمل', created_at: new Date().toISOString(), note: SERVICE_KINDS[kind].note };
-    reg.accounts[cid].services[kind] = record;
-    reg.pipelines.unshift(run);
-    reg.pipelines = reg.pipelines.slice(0, 20);
-    await writeRegistry(reg);
-    return 'سُجّلت الخدمة في سجل اللوحة المحلي';
+    return 'جُهّز تسجيل الخدمة؛ تصبح متاحة بعد الفحص';
   });
   await stage('الفحص', async () => {
     if (kind === 'db') {
-      const h = routeStore('__health__');
-      const doc = await dbAddDoc(cid, h.store, '__health__', { ok: true });
-      const data = await dbRead(cid, h.store);
-      const found = data.collections.__health__.find((d) => d.id === doc.id);
-      if (!found?.ok) throw new Error('فشل فحص قراءة قاعدة البيانات');
-      return 'قراءة وكتابة المخازن الأربعة سليمة';
+      const provider = await readProvider();
+      await Promise.all(DB_STORES.map(s => dbRead(cid, s, provider.slots[s].generation)));
+      return 'فُحصت المخازن الأربعة';
     }
     cacheSet(cid, '__health__', 'ok', 5000);
     const got = cacheGet(cid, '__health__');
@@ -306,11 +414,127 @@ async function runPipeline(cid, kind) {
   });
 
   run.finished_at = new Date().toISOString();
-  // Persist the finished run (with the verify stage) back into the registry.
-  const reg = await readRegistry();
-  const i = reg.pipelines.findIndex((p) => p.id === run.id);
-  if (i >= 0) { reg.pipelines[i] = run; await writeRegistry(reg); }
+  await withLock('registry', async () => {
+    const reg = await readRegistry();
+    reg.accounts[cid].services[kind] = record;
+    reg.pipelines = [run, ...reg.pipelines].slice(0,20);
+    await writeRegistry(reg);
+  });
   return run;
+}
+
+// ----------------------------------------------- checkpoints and replacement
+// Each checkpoint stores only the selected shard, separately by tenant.
+async function checkpointSlot(slot) {
+  const p = await readProvider();
+  const s = p.slots[slot];
+  const id = `cp-${randomUUID().slice(0,12)}`;
+  const tenants = Object.create(null);
+  const reg = await readRegistry();
+  for (const cid of Object.keys(COMPANIES)) {
+    if (reg.accounts[cid]?.services.db) tenants[cid] = await dbRead(cid, slot, s.generation);
+  }
+  if (!Object.keys(tenants).length) throw error(409, 'شغّل مخازن شركة تجريبية أولاً');
+  const snap = { checkpoint_id: id, slot, created_at: new Date().toISOString(), tenants };
+  await atomicJson(path.join(checkpointsDir(slot), `${id}.json`), snap);
+  await withLock('provider', async () => {
+    const current = await readProvider();
+    const st = current.slots[slot];
+    st.checkpoints = [...st.checkpoints, { id, created_at: snap.created_at }].slice(-10);
+    await writeProvider(current);
+  });
+  return { checkpoint_id: id };
+}
+
+async function replaceSlot(slot, useFixture) {
+  const p = await readProvider();
+  const s = p.slots[slot];
+  const meta = s.checkpoints.at(-1);
+  if (!meta && !useFixture) throw error(409, 'لا توجد نقطة حفظ لهذا المخزن');
+  const file = useFixture ? path.join(ROOT, 'fixtures', 'checkpoints', `${slot}.json`) : path.join(checkpointsDir(slot), `${meta.id}.json`);
+  const snap = JSON.parse(await fs.readFile(file, 'utf8'));
+  if (snap.slot !== slot || snap.checkpoint_id !== (useFixture ? `fixture-v1-${slot}` : meta.id)) throw error(409, 'نقطة الحفظ غير صالحة');
+  const active = Object.entries((await readRegistry()).accounts).filter(([cid, a]) => COMPANIES[cid] && a.services.db).map(([cid]) => cid).sort();
+  if (!active.length || !isDeepStrictEqual(Object.keys(snap.tenants).sort(), active)) throw error(409, 'الشركات المسجلة لا تطابق نقطة الحفظ');
+  for (const cid of active) validateRecords(snap.tenants[cid], slot);
+  const next = s.generation + 1;
+  // Stage and verify the replacement before atomically moving the pointer.
+  // Old files are retained; neither an incomplete copy nor a bad checkpoint
+  // changes the live shard. This is a restore, not a replay of later writes.
+  for (const cid of active) {
+    await atomicJson(dbFile(cid, slot, next), snap.tenants[cid]);
+    if (!isDeepStrictEqual(await dbRead(cid, slot, next), snap.tenants[cid])) throw error(409, 'تعذر التحقق من البيانات');
+  }
+  const run = { slot, generation: next, checkpoint_id: snap.checkpoint_id, source: useFixture ? 'versioned-fixture' : 'local', finished_at: new Date().toISOString() };
+  await withLock('provider', async () => {
+    const current = await readProvider();
+    Object.assign(current.slots[slot], { generation: next, replaced_at: run.finished_at, resumed_from: snap.checkpoint_id, started_at: run.finished_at, usage: { ram: 12, disk: 8 } });
+    current.swaps = [run, ...current.swaps].slice(0,20);
+    await writeProvider(current);
+  });
+  for (const cid of active) invalidateContent(cid);
+  return run;
+}
+
+// Switch which of our site-hosting accounts serves a tenant site. The site's
+// lab address stays the same; only the origin account behind it changes.
+async function switchSiteOrigin(cid) {
+  const p = await readProvider();
+  const current = p.site_origins[cid] ?? SITE_ORIGINS[0];
+  const next = SITE_ORIGINS[(SITE_ORIGINS.indexOf(current) + 1) % SITE_ORIGINS.length];
+  await fs.access(siteFile(cid, SITE_ORIGINS.indexOf(next)));
+  p.site_origins[cid] = next;
+  await writeProvider(p);
+  return { from: current, to: next, url: `/sites/${cid}/` };
+}
+
+async function currentOrigin(cid) {
+  return currentOriginIndex(await readProvider(), cid);
+}
+
+const currentOriginIndex = (provider,cid) => Math.max(0, SITE_ORIGINS.indexOf(provider.site_origins[cid]));
+
+// A single atomic archive contains the tenant profile, site shells, and the
+// four verified shard partitions. Runtime bundles are never pushed by this app.
+const withSlots = fn => DB_STORES.reduceRight((next, slot) => () => withLock(`slot:${slot}`, next), fn)();
+async function tenantArchive(cid) {
+  return withLock('topology', () => withSlots(async () => {
+    const reg = await readRegistry();
+    const profile = reg.accounts[cid]?.profile;
+    if (!profile || !reg.accounts[cid].services.db) throw error(409, 'شغّل المخازن الأربعة قبل الحفظ');
+    const provider = await readProvider();
+    const shards = Object.fromEntries(await Promise.all(DB_STORES.map(async slot => [slot, await dbRead(cid,slot,provider.slots[slot].generation)])));
+    const origin = currentOriginIndex(provider, cid);
+    return gzipSync(JSON.stringify({ version: 1, checkpoint_id: randomUUID(), created_at: new Date().toISOString(), tenant: cid,
+      destination: profile.checkpoint_target, profile, origin, shards }), {level: 9});
+  }));
+}
+async function restoreArchive(input, tenant, repo, branch) {
+  if (!process.env.LAB_DATA_DIR || !safeTenant(tenant) || !safeRepo(repo) || !safeBranch(branch)) throw new Error('Provide isolated LAB_DATA_DIR and expected tenant/repository/branch.');
+  const bundle = JSON.parse(gunzipSync(await fs.readFile(input), {maxOutputLength: 64*1024*1024}));
+  const target = { repo, branch };
+  if (bundle.version !== 1 || bundle.tenant !== tenant || bundle.profile?.id !== tenant || !isDeepStrictEqual(bundle.destination,target) || !isDeepStrictEqual(bundle.profile.checkpoint_target,target) ||
+      !isDeepStrictEqual(Object.keys(bundle.shards ?? {}).sort(),DB_STORES) || ![0,1].includes(bundle.origin)) throw new Error('Wrong tenant, destination, or incomplete checkpoint.');
+  for (const slot of DB_STORES) validateRecords(bundle.shards[slot],slot);
+  // Build in a sibling directory and publish by rename, so invalid or
+  // incomplete input cannot leave a partial replacement host behind.
+  const stage = `${DATA}.restore-${randomUUID()}`;
+  await fs.mkdir(stage, { recursive:true });
+  try {
+    const reg = { accounts:{ [tenant]:{ profile:bundle.profile, services:{
+      site:{kind:'site', status:'يعمل', note:SERVICE_KINDS.site.note}, db:{kind:'db',status:'يعمل',note:SERVICE_KINDS.db.note},
+    } } }, pipelines:[] };
+    const provider={slots:{},site_origins:{[tenant]:SITE_ORIGINS[bundle.origin]},swaps:[]};
+    await atomicJson(path.join(stage,'registry.json'),reg);
+    await atomicJson(path.join(stage,'provider.json'),provider);
+    await Promise.all(DB_STORES.map(slot=>atomicJson(path.join(stage,'db',tenant,`${slot}.json`),bundle.shards[slot])));
+    const dir=path.join(stage,'sites',tenant); await fs.mkdir(dir,{recursive:true});
+    await Promise.all([1,2].map(i=>fs.writeFile(path.join(dir,`origin-${i}.html`),renderHostedSite(bundle.profile),'utf8')));
+    try { await fs.access(DATA); throw new Error('Restore destination already exists.'); }
+    catch (e) { if(e.code!=='ENOENT') throw e; }
+    await fs.rename(stage, DATA);
+    console.log(`restored ${tenant} from ${bundle.checkpoint_id}`);
+  } finally { await fs.rm(stage,{recursive:true,force:true}); }
 }
 
 // -------------------------------------------------------------------- backups
@@ -336,7 +560,7 @@ async function createBackup(cid) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dest = path.join(backupsDir(cid), stamp);
   await fs.mkdir(dest, { recursive: true });
-  const rendered = await serveSite(cid); // snapshot what the site serves now
+  const rendered = await serveSite(cid, await currentOrigin(cid)); // snapshot what the site serves now
   await fs.writeFile(path.join(dest, 'index.html'), rendered, 'utf8');
   const meta = {
     id: stamp,
@@ -350,22 +574,11 @@ async function createBackup(cid) {
 }
 
 async function ensureSeed() {
-  const reg = await readRegistry();
-  for (const c of Object.values(COMPANIES)) {
-    await fs.mkdir(path.dirname(siteFile(c.id)), { recursive: true });
-    await fs.mkdir(backupsDir(c.id), { recursive: true });
-    try {
-      await fs.access(siteFile(c.id));
-    } catch {
-      await fs.writeFile(siteFile(c.id), renderHostedSite(c), 'utf8');
-    }
-    // Every account starts with its static site service registered.
-    reg.accounts[c.id] ??= { services: {} };
-    reg.accounts[c.id].services.site ??= {
-      kind: 'site', status: 'يعمل', created_at: new Date().toISOString(), note: SERVICE_KINDS.site.note,
-    };
-  }
-  await writeRegistry(reg);
+  // No tenant seeding: the default dashboard is a clean, empty view. Only
+  // local directories and the provider-slot file are prepared.
+  await fs.mkdir(DATA, { recursive: true });
+  await loadTenants();
+  await ensureProvider();
 }
 
 // ------------------------------------------------------------------ rendering
@@ -415,6 +628,9 @@ function pageShell(title, body) {
   .badge{background:#18203a;color:#9db4f5;border:1px solid #2a3a66;border-radius:999px;padding:3px 10px;font-size:11.5px;white-space:nowrap}
   .badge-ok{color:#7fd99a;background:#12271b;border-color:#1d4030}
   .badge-off{color:#a8b0bd;background:#181d28;border:1px solid #2a3140;border-radius:999px;padding:3px 10px;font-size:11.5px;white-space:nowrap}
+  .badge-warn{color:#f2c879;background:#3a2b12;border:1px solid #54411f;border-radius:999px;padding:3px 10px;font-size:11.5px;white-space:nowrap}
+  .badge-crit{color:#f59a9a;background:#3a1618;border:1px solid #5c2225;border-radius:999px;padding:3px 10px;font-size:11.5px;white-space:nowrap}
+  .btn-sm{padding:6px 10px;font-size:12px}
   .empty{color:#8a93a5;text-align:center;padding:18px}
   .btn{background:#1f9d63;color:#fff;border:none;padding:10px 18px;border-radius:10px;font-size:14px;cursor:pointer;font-family:inherit}
   .btn-alt{background:#4f7cf7}
@@ -427,7 +643,10 @@ function pageShell(title, body) {
   .stages .detail{color:#6d7688;font-size:12px}
   code{background:#1b2231;border-radius:6px;padding:1px 7px;font-size:12px;color:#9db4f5;direction:ltr;display:inline-block}
   pre{background:#0e1219;border:1px solid #1f2635;border-radius:12px;padding:14px;font-size:12.5px;color:#c6cdda;overflow:auto;direction:ltr;text-align:left}
-  @media (max-width:640px){header,main,.tabs{padding-right:16px;padding-left:16px}}
+  .overview{max-width:1180px;margin:auto;grid-template-columns:1.15fr 1fr}.overview .card:first-child{grid-row:span 2}
+  .full{grid-column:1/-1}.table-scroll{overflow:auto}.actions form{display:inline-block;margin:3px} .card{min-width:0}.sub,.note{line-height:1.65}.note{color:#9aa5b8}
+  input{padding:8px 10px;background:#0b0e13;color:#eef1f6;border:1px solid #3b465c;border-radius:8px;font:inherit;max-width:100%} label{color:#c6cdda;line-height:2}
+  @media (max-width:720px){header,main,.tabs{padding-right:12px;padding-left:12px}main,.overview{grid-template-columns:minmax(0,1fr)}.card{padding:14px}.overview .card:first-child{grid-row:auto} .table-scroll table{min-width:550px} th,td{overflow-wrap:anywhere}.badge{white-space:normal}}
 </style></head><body>
 <div class="banner">نموذج محلي تجريبي — الشركات والخدمات وهمية، وخط الأنابيب محاكاة على هذا الجهاز فقط: لا توفير خوادم حقيقي ولا بيانات حقيقية.</div>
 ${body}
@@ -442,12 +661,14 @@ function headerHtml() {
 }
 
 function tabsHtml(activeId) {
-  return `<div class="tabs">${Object.values(COMPANIES).map((c) =>
+  const tenants = Object.values(COMPANIES);
+  if (!tenants.length) return '';
+  return `<div class="tabs">${tenants.map((c) =>
     `<a class="tab ${c.id === activeId ? 'tab-active' : ''}" href="/?account=${c.id}">
       <span class="dot" style="background:${c.accent}"></span>${esc(c.name)}</a>`).join('')}</div>`;
 }
 
-function renderHostedSite(c, dataPath) {
+function renderSiteContent(dataPath) {
   const docs = dataPath?.docs ?? [];
   const badge = !dataPath ? '' : dataPath.source === 'degraded'
     ? `<span class="badge-src badge-warn">المخزن ${esc(dataPath.store)} متعذر — عرض المحتوى الاحتياطي</span>`
@@ -457,6 +678,10 @@ function renderHostedSite(c, dataPath) {
   const docsHtml = docs.length
     ? `<div class="docs">${docs.map((d) => `<div class="doc"><h3>${esc(d.عنوان ?? '')}</h3><p>${esc(d.نص ?? '')}</p></div>`).join('')}</div>`
     : '';
+  return `${docsHtml}<div>${badge}</div>`;
+}
+
+function renderHostedSite(c) {
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(c.siteTitle)}</title>
@@ -475,35 +700,32 @@ function renderHostedSite(c, dataPath) {
 </style></head><body><div class="card">
 <h1>${esc(c.siteTitle)}</h1>
 <p>${esc(c.siteText)}</p>
-${docsHtml}
-<div>${badge}</div>
+<!--LAB_CONTENT-->
 <span class="pill">مستضاف محلياً عبر مختبر الاستضافة — نسخة تجريبية</span>
 </div></body></html>`;
 }
 
 const SOURCE_LABELS = { cache: 'الذاكرة المؤقتة', db: 'قاعدة البيانات', degraded: 'متعذر (احتياطي)' };
 
-function providerPlaceholdersCard() {
-  const row = (what) => `<tr>
-      <td>${what}</td>
-      <td><span class="badge badge-off">غير متصل</span></td>
-      <td class="sub" style="margin:0">بانتظار تفاصيل الحساب من المالك والتحقق منها</td>
-    </tr>`;
-  return `<section class="card">
-    <h2>أماكن حسابات المزوّد (Botkeep)</h2>
-    <div class="sub">أماكن محجوزة لهيكل التجربة داخل اللوحة فقط — لا بيانات دخول محفوظة ولا اتصال فعلي بالمزوّد</div>
-    <table>
-      <thead><tr><th>المكان</th><th>الحالة</th><th>ملاحظة</th></tr></thead>
-      <tbody>
-        ${row('استضافة الموقع')}
-        ${row('قاعدة بيانات ١')}
-        ${row('قاعدة بيانات ٢')}
-        ${row('قاعدة بيانات ٣')}
-        ${row('قاعدة بيانات ٤')}
-      </tbody>
-    </table>
-    <div class="note">لا تتغيّر الحالة إلى «متصل» إلا بعد أن يزوّدنا المالك بالتفاصيل ونتحقق من موافقة المزوّد والسعة. كل الخدمات والروابط الحالية محلية على هذا الجهاز.</div>
-  </section>`;
+// This is the disconnected live-account view, not the separate simulated meters.
+const infrastructureSlots = [ ['site-host', 'استضافة الموقع'], ...PROVIDER_SLOTS.map(s => [s.store,s.label]) ];
+async function infrastructureStatus() {
+  const p = await readProvider();
+  return infrastructureSlots.map(([id,label]) => {
+    const a = p.assignments?.[id];
+    const value = typeof a?.expires_at === 'string' ? Date.parse(a.expires_at) : NaN;
+    return { id, label, account: a?.display_name ?? null, link: a?.url ?? null,
+      expiry: Number.isFinite(value) ? new Date(value).toISOString() : null,
+      left: Number.isFinite(value) ? Math.max(0, Math.ceil((value-Date.now())/86400000)) : null,
+      status: a?.status === 'connected' ? 'متصل' : 'غير متصل' };
+  });
+}
+function providerPlaceholdersCard(slots, details=false) {
+  const rows = slots.map(s => `<tr><td>${esc(s.label)}</td><td><span class="badge badge-off">${esc(s.status)}</span></td><td>${esc(s.account ?? 'غير معيّن')}</td>${details ? `<td>${esc(s.link ?? 'لا يوجد')}</td><td>${s.expiry ? `${esc(s.expiry.slice(0,10))} · ${toArNum(s.left)} يوم` : 'غير معروف'}</td>` : ''}</tr>`).join('');
+  return `<section class="card ${details ? 'full' : ''}"><div class="row-between"><h2>أماكن حسابات المزوّد (Botkeep)</h2>${details ? '' : '<a class="link-btn" href="/infrastructure">حالة الحسابات</a>'}</div>
+    <div class="sub">حسابات البنية التحتية الخاصة بنا، منفصلة عن الشركات المستضافة. لا توجد بيانات دخول محفوظة ولا اتصال فعلي بالمزوّد.</div>
+    <table><thead><tr><th>الخانة</th><th>الحالة</th><th>الحساب المعيّن</th>${details ? '<th>الرابط</th><th>الانتهاء والمتبقي</th>' : ''}</tr></thead><tbody>${rows}</tbody></table>
+    <p class="note">${details ? 'صفحة للقراءة فقط. التنبيهات التجريبية منفصلة ولا تعني وجود اشتراك نشط.' : 'خمس خانات: واحدة لاستضافة المواقع وأربع لقواعد البيانات.'}</p></section>`;
 }
 
 function dataPathCard(active, m) {
@@ -524,12 +746,41 @@ function dataPathCard(active, m) {
       <thead><tr><th>المخزن</th><th>التوجيهات</th><th>التعذّر</th></tr></thead>
       <tbody>${storeRows}</tbody>
     </table>
-    <div class="note">الموزّع يوجّه كل مجموعة إلى مخزن ثابت حسب اسمها (توزيع محاكاة)، ويفحص صحة المخزن قبل كل قراءة؛ عند تعذّر مخزن يعرض الموقع محتوى احتياطياً ويُسجَّل التعذّر هنا. الأرقام قياس محلي وليست حمولة مزوّد حقيقي.</div>
+    <div class="note">يوزّع الموزّع السجلات حسب المجموعة ومعرّف السجل. يجمع القارئ نتائج المخازن الأربعة في صفحة واحدة لكل شركة، ويخزّن النتيجة المجمّعة في الكاش. إذا تعذّر مخزن فلا تُعرض نتيجة ناقصة أو قديمة. الأرقام قياس محلي وليست حمولة مزوّد حقيقي.</div>
   </section>`;
 }
 
+function addCompanyCard() {
+  return `<section class="card"><h2>الشركات المستضافة</h2><div class="sub">${Object.keys(COMPANIES).length ? 'أضف شركة تجريبية أخرى.' : 'لا توجد شركات مستضافة بعد.'} موقع واحد وأربعة مخازن مستقلة لكل شركة.</div>
+  <form method="post" action="/tenants/add" class="row-between"><label>اسم الشركة التجريبية <input required maxlength="120" name="name"></label><label>ريبو البيانات (اختياري) <input name="repo" placeholder="owner/repo" dir="ltr"></label><label>الفرع (اختياري) <input name="branch" placeholder="data-checkpoints" dir="ltr"></label><button class="btn" type="submit">إضافة شركة</button></form></section>`;
+}
+function alertsCard(p) {
+  const rows = computeAlerts(p).map(a => `<tr><td>${esc(a.slot_label)}</td><td><span class="badge ${a.level === 'تحذير' ? 'badge-warn' : 'badge-crit'}">${esc(a.level)}</span></td><td>${esc(a.text)}</td></tr>`).join('');
+  return `<section class="card"><div class="row-between"><h2>تنبيهات البنية التحتية</h2><a class="link-btn" href="/alerts">صفحة التنبيهات</a></div><div class="sub">انتهاء الفترة المجانية وضغط الذاكرة والتخزين في المحاكاة فقط.</div><table><thead><tr><th>الحساب</th><th>المستوى</th><th>التنبيه</th></tr></thead><tbody>${rows || '<tr><td colspan="3">لا تنبيهات في المحاكاة.</td></tr>'}</tbody></table></section>`;
+}
+async function renderAlertsPage() {
+  const p = await readProvider();
+  const slots = [...PROVIDER_SLOTS.map(s => [s.label, p.slots[s.store]]), ['استضافة المواقع', p.site_host]];
+  const rows = slots.map(([label, s]) => {
+    const e = slotExpiry(s);
+    return `<tr><td>${label}</td><td>${e.expired ? 'انتهت' : `${toArNum(e.days_left)} يوم`}</td><td>${new Date(e.ends_at).toLocaleDateString('ar')}</td><td>${toArNum(s.usage.ram)}٪</td><td>${toArNum(s.usage.disk)}٪</td></tr>`;
+  }).join('');
+  return pageShell('التنبيهات', `${headerHtml()}<main>${alertsCard(p)}<section class="card wide"><h2>الحسابات الخمسة للمختبر</h2><p class="sub">تواريخ ونسب وهمية، لا توجد مراقبة لحسابات فعلية. يظهر تنبيه قبل الانتهاء بـ٧ أيام أو عند وصول الاستخدام إلى ٨٥٪.</p><table><thead><tr><th>الحساب</th><th>المتبقي</th><th>الانتهاء</th><th>RAM</th><th>التخزين</th></tr></thead><tbody>${rows}</tbody></table></section></main>`);
+}
+function continuityCard(active, p, ready) {
+  const rows = PROVIDER_SLOTS.map(({ store, label }) => {
+    const s = p.slots[store];
+    return `<tr><td>${label}</td><td>${toArNum(s.generation)}</td><td>${esc(s.checkpoints.at(-1)?.id ?? 'لم تُحفظ')}</td><td>${esc(s.resumed_from ?? 'لا يوجد')}</td><td class="actions"><form method="post" action="/provider/slots/${store}/checkpoint?account=${active.id}"><button class="btn btn-alt btn-sm" ${ready ? '' : 'disabled'}>حفظ</button></form><form method="post" action="/provider/slots/${store}/replace?account=${active.id}"><button class="btn btn-sm" ${s.checkpoints.length ? '' : 'disabled'}>استرجاع</button></form></td></tr>`;
+  }).join('');
+  return `<section class="card full"><h2>استبدال مخزن من آخر نقطة حفظ</h2><div class="sub">الخانات تخص بنيتنا التحتية، لا حسابات الشركات المستضافة. الاسترجاع لا يعيد الكتابات التي حصلت بعد نقطة الحفظ.</div><div class="table-scroll"><table><thead><tr><th>الخانة</th><th>الجيل</th><th>آخر حفظ محلي</th><th>استُرجع من</th><th>إجراء محلي</th></tr></thead><tbody>${rows}</tbody></table></div><p class="note">بيانات التشغيل ونقاط الحفظ اليدوية محلية. GitHub يحتوي فقط على الكود وعينات الاسترجاع الوهمية للاختبار.</p>
+  <div class="row-between"><span>مصدر الموقع المحلي: ${esc(p.site_origins[active.id] ?? SITE_ORIGINS[0])} · <a href="/sites/${active.id}/"><code>/sites/${active.id}/</code></a></span><form method="post" action="/provider/site-origin/switch?account=${active.id}"><button class="btn btn-alt">تبديل المصدر دون تغيير العنوان</button></form></div></section>`;
+}
+
 async function renderDashboard(activeId) {
-  const active = COMPANIES[activeId] ?? COMPANIES.nour;
+  const p = await readProvider();
+  const slots = await infrastructureStatus();
+  const active = COMPANIES[activeId] ?? Object.values(COMPANIES)[0];
+  if (!active) return pageShell('مختبر الاستضافة', `${headerHtml()}<main class="overview">${providerPlaceholdersCard(slots)}${addCompanyCard()}${alertsCard(p)}</main>`);
   const backups = await listBackups(active.id);
   const services = await getServices(active.id);
   const reg = await readRegistry();
@@ -576,7 +827,11 @@ ${tabsHtml(active.id)}
   </section>
 
   ${dataPathCard(active, m)}
-  ${providerPlaceholdersCard()}
+  ${providerPlaceholdersCard(slots)}
+  ${addCompanyCard()}
+  ${alertsCard(p)}
+  ${continuityCard(active, p, services.db)}
+  <section class="card"><h2>حفظ بيانات الشركة</h2><p class="sub">ربط اسمي فقط، لا اتصال بـ GitHub من اللوحة.</p><div class="kv"><span>الريبو</span><code>${esc(active.checkpoint_target.repo)}</code></div><div class="kv"><span>فرع البيانات</span><code>${esc(active.checkpoint_target.branch)}</code></div>${services.db ? `<a class="link-btn" href="/checkpoints/${active.id}.json.gz">تنزيل نقطة حفظ مضغوطة للمخازن الأربعة</a>` : '<p class="note">شغّل المخازن أولاً.</p>'}</section>
 
   <section class="card">
     <h2>خط أنابيب التوفير</h2>
@@ -618,8 +873,9 @@ ${tabsHtml(active.id)}
 async function renderDbPage(cid) {
   const c = COMPANIES[cid];
   const storeRows = [];
+  const provider = await readProvider();
   for (const s of DB_STORES) {
-    const data = await dbRead(cid, s);
+    const data = await dbRead(cid, s, provider.slots[s].generation).catch(() => ({ collections: {} }));
     const collections = Object.entries(data.collections);
     const names = collections.map(([n]) => n).join('، ');
     const last = collections.flatMap(([, docs]) => docs).pop();
@@ -641,7 +897,7 @@ ${tabsHtml(cid)}
       <thead><tr><th>المخزن</th><th>المجموعات</th><th>آخر سجل</th></tr></thead>
       <tbody>${storeRows.join('')}</tbody>
     </table>
-    <div class="note">الموزّع يوجّه كل مجموعة إلى مخزن ثابت حسب اسمها. واجهة برمجية محلية للتجربة: <code>GET /services/${cid}/db/api/&lt;مجموعة&gt;</code> و <code>POST /services/${cid}/db/api/&lt;مجموعة&gt;</code>. لا توجد قاعدة بيانات حقيقية ولا اتصال خارجي.</div>
+    <div class="note">كل سجل موجود في مخزن واحد فقط. القراءة تجمع أجزاء المجموعة عبر المخازن الأربعة. واجهة برمجية محلية للتجربة: <code>GET /services/${cid}/db/api/&lt;مجموعة&gt;</code> و <code>POST /services/${cid}/db/api/&lt;مجموعة&gt;</code>. لا توجد قاعدة بيانات حقيقية ولا اتصال خارجي.</div>
   </section>
 </main>`;
   return pageShell(`مخازن بيانات — ${c.name}`, body);
@@ -719,7 +975,47 @@ const plain = (res, status, text) => {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://127.0.0.1');
-    const account = url.searchParams.get('account') || 'nour';
+    const account = url.searchParams.get('account') || Object.keys(COMPANIES)[0];
+    const wantsJson = (req.headers.accept ?? '').includes('application/json');
+    const redirect = (location) => { res.writeHead(303, { location }); res.end(); };
+    if (url.pathname === '/tenants/add' && req.method === 'POST') {
+      const raw = await readBody(req);
+      let data;
+      try { data = (req.headers['content-type'] ?? '').includes('application/json') ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw)); }
+      catch { throw error(400, 'الطلب غير صالح'); }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw error(400, 'الطلب غير صالح');
+      const tenant = await withLock('registry', () => addTenant(data));
+      return wantsJson ? json(res, 201, tenant) : redirect(`/?account=${tenant.id}`);
+    }
+    const archive = url.pathname.match(/^\/checkpoints\/([a-z][a-z0-9-]*)\.json\.gz$/);
+    if (archive && req.method === 'GET') {
+      if (!COMPANIES[archive[1]]) throw error(404, 'حساب غير معروف');
+      const data = await tenantArchive(archive[1]);
+      res.writeHead(200, {'content-type':'application/gzip','content-disposition':`attachment; filename=${archive[1]}.json.gz`, 'cache-control':'no-store'});
+      return res.end(data);
+    }
+    if (url.pathname === '/infrastructure') {
+      if (req.method !== 'GET') return plain(res,405,'صفحة للقراءة فقط');
+      const slots = await infrastructureStatus();
+      return wantsJson ? json(res, 200, slots) : html(res,200,pageShell('حالة البنية التحتية', `${headerHtml()}<main>${providerPlaceholdersCard(slots,true)}</main>`));
+    }
+    if (url.pathname === '/alerts' && req.method === 'GET') {
+      return wantsJson ? json(res, 200, computeAlerts(await readProvider())) : html(res, 200, await renderAlertsPage());
+    }
+    if (url.pathname === '/provider/site-origin/switch' && req.method === 'POST') {
+      if (!COMPANIES[account]) throw error(404, 'حساب غير معروف');
+      const origin = await withLock('provider', () => switchSiteOrigin(account));
+      return wantsJson ? json(res, 200, origin) : redirect(`/?account=${account}`);
+    }
+    const slotAction = url.pathname.match(/^\/provider\/slots\/(store-[1-4])\/(checkpoint|replace)$/);
+    if (slotAction && req.method === 'POST') {
+      const [,slot, op] = slotAction;
+      // Explicit test-only fixture mode, never enabled by default.
+      const fixture = url.searchParams.get('fixture') === '1';
+      if (fixture && process.env.LAB_TEST_FIXTURES !== '1') throw error(404, 'غير موجود');
+      const result = await withLock('topology', () => withLock(`slot:${slot}`, () => op === 'replace' ? replaceSlot(slot, fixture) : checkpointSlot(slot)));
+      return wantsJson ? json(res, 200, result) : redirect(COMPANIES[account] ? `/?account=${account}` : '/');
+    }
 
     if (url.pathname === '/' && req.method === 'GET') {
       html(res, 200, await renderDashboard(account));
@@ -735,7 +1031,8 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/pipeline/run' && req.method === 'POST') {
       const kind = url.searchParams.get('kind') || '';
       try {
-        await runPipeline(account, kind);
+        const run = await withLock(`pipeline:${account}`, () => kind === 'db' ? withLock('topology', () => runPipeline(account, kind)) : runPipeline(account, kind));
+        if (wantsJson) return json(res, 200, run);
       } catch (run) {
         return plain(res, run.httpStatus ?? 500, run.error ?? 'فشل خط الأنابيب');
       }
@@ -744,16 +1041,18 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const siteMatch = url.pathname.match(/^\/sites\/([a-z]+)\/?$/);
+    const siteMatch = url.pathname.match(/^\/sites\/([a-z][a-z0-9-]*)\/?$/);
     if (siteMatch && req.method === 'GET') {
       const c = COMPANIES[siteMatch[1]];
       if (!c) return plain(res, 404, 'موقع غير معروف');
-      html(res, 200, await serveSite(c.id));
+      const i = await currentOrigin(c.id);
+      res.setHeader('x-lab-origin', `origin-${i+1}`);
+      html(res, 200, await serveSite(c.id, i));
       return;
     }
 
     // Local measurements for the data path (synthetic services only).
-    const metricsMatch = url.pathname.match(/^\/services\/([a-z]+)\/metrics\/?$/);
+    const metricsMatch = url.pathname.match(/^\/services\/([a-z][a-z0-9-]*)\/metrics\/?$/);
     if (metricsMatch && req.method === 'GET') {
       const cid = metricsMatch[1];
       if (!COMPANIES[cid]) return plain(res, 404, 'حساب غير معروف');
@@ -761,7 +1060,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Simulated database service: HTML viewer + JSON API.
-    const dbMatch = url.pathname.match(/^\/services\/([a-z]+)\/db(?:\/api\/([^/]+))?\/?$/);
+    const dbMatch = url.pathname.match(/^\/services\/([a-z][a-z0-9-]*)\/db(?:\/api\/([^/]+))?\/?$/);
     if (dbMatch) {
       const [, cid, rawCollection] = dbMatch;
       const collection = rawCollection ? decodeURIComponent(rawCollection) : undefined;
@@ -770,9 +1069,8 @@ const server = http.createServer(async (req, res) => {
       if (!services.db) return plain(res, 404, 'خدمة قاعدة البيانات غير موجودة — شغّل خط الأنابيب أولاً');
       if (!collection && req.method === 'GET') return html(res, 200, await renderDbPage(cid));
       if (collection && req.method === 'GET') {
-        const route = routeStore(collection);
-        const data = await dbRead(cid, route.store);
-        return json(res, 200, { collection, store: route.store, store_label: route.label, docs: data.collections[collection] ?? [] });
+        const { docs, missing } = await readCollection(cid, collection, await readProvider());
+        return missing.length ? json(res, 503, { collection, missing }) : json(res, 200, { collection, shards: DB_STORES, docs });
       }
       if (collection && req.method === 'POST') {
         let doc = {};
@@ -781,18 +1079,15 @@ const server = http.createServer(async (req, res) => {
           try { doc = JSON.parse(raw); } catch { return json(res, 400, { error: 'JSON غير صالح' }); }
         }
         if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return json(res, 400, { error: 'السجل يجب أن يكون كائناً' });
-        const route = routeStore(collection);
-        const stored = await dbAddDoc(cid, route.store, collection, doc);
-        // Site content changes must be visible on the next read: drop the
-        // cached copy and record the update inside the account mutex.
-        if (collection === SITE_COLLECTION) await invalidateSiteContent(cid);
-        return json(res, 201, { ...stored, store: route.store, store_label: route.label });
+        const { stored, store } = await dbAddDoc(cid, collection, doc);
+        if (collection === SITE_COLLECTION) await cacheBump(cid, 'تحديثات_الموقع');
+        return json(res, 201, { ...stored, store, store_label: STORE_LABELS[store] });
       }
       return plain(res, 405, 'طريقة غير مدعومة');
     }
 
     // Simulated cache/coordination service: HTML viewer + JSON API.
-    const cacheMatch = url.pathname.match(/^\/services\/([a-z]+)\/cache(?:\/api\/(set|get|counter)(?:\/([^/]+))?)?\/?$/);
+    const cacheMatch = url.pathname.match(/^\/services\/([a-z][a-z0-9-]*)\/cache(?:\/api\/(set|get|counter)(?:\/([^/]+))?)?\/?$/);
     if (cacheMatch) {
       const [, cid, op, rawKey] = cacheMatch;
       const key = rawKey ? decodeURIComponent(rawKey) : undefined;
@@ -806,7 +1101,7 @@ const server = http.createServer(async (req, res) => {
         if (raw) {
           try { body = JSON.parse(raw); } catch { return json(res, 400, { error: 'JSON غير صالح' }); }
         }
-        if (typeof body.key !== 'string' || !body.key) return json(res, 400, { error: 'المفتاح مطلوب' });
+        if (!body || typeof body.key !== 'string' || !body.key || body.key === SITE_CACHE_KEY) return json(res, 400, { error: 'المفتاح مطلوب' });
         return json(res, 200, cacheSet(cid, body.key, body.value ?? null, Number(body.ttl_ms) || 60000));
       }
       if (op === 'get' && key && req.method === 'GET') return json(res, 200, cacheGet(cid, key));
@@ -824,11 +1119,15 @@ const server = http.createServer(async (req, res) => {
 
     plain(res, 404, 'غير موجود');
   } catch (err) {
-    plain(res, 500, 'خطأ داخلي');
+    plain(res, err.status ?? 500, err.status ? err.message : 'خطأ داخلي');
   }
 });
 
+if (process.argv[2] === 'restore') {
+  await restoreArchive(...process.argv.slice(3));
+} else {
 await ensureSeed();
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`hosting-lab listening on http://127.0.0.1:${PORT}/`);
 });
+}

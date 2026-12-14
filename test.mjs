@@ -1,26 +1,36 @@
-// Local checks for the hosting-lab prototype. Run with the server stopped:
-//   node test.mjs
-// It wipes the local data dir, starts its own copy on a test port, checks
-// routes, the simulated pipeline, the distributor/cache data path and
-// per-account isolation, writes run-results.json, and exits.
-
-import { spawn } from 'node:child_process';
+// Synthetic checks use their own temporary state and never touch the dashboard's data.
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { promises as fs } from 'node:fs';
+import { gzipSync, gunzipSync } from 'node:zlib';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const DATA = await fs.mkdtemp(path.join(os.tmpdir(), 'hosting-lab-tests-'));
 const PORT = 7391;
 const base = `http://127.0.0.1:${PORT}`;
-
-// Clean slate so pipeline checks see only what this run created.
-await fs.rm(path.join(ROOT, 'data'), { recursive: true, force: true });
-
-const child = spawn(process.execPath, ['server.mjs'], {
-  env: { ...process.env, PORT: String(PORT) },
-  stdio: 'ignore',
+const start = (dir=DATA, port=PORT) => spawn(process.execPath, ['server.mjs'], {
+  cwd: ROOT, env: { ...process.env, PORT: String(port), LAB_DATA_DIR: dir, LAB_TEST_FIXTURES: '1' },
+  stdio: ['ignore', 'pipe', 'inherit'],
 });
-
+const ready = async (proc) => {
+  const timer = setTimeout(() => proc.kill(), 6000);
+  try { await Promise.race([once(proc.stdout, 'data'), once(proc,'exit').then(() => { throw new Error('test server exited before startup'); })]); }
+  finally { clearTimeout(timer); }
+};
+let child = start();
+const request = (url, body) => fetch(`${base}${url}`, {
+  method: 'POST', headers: { accept: 'application/json', 'content-type':'application/json' },
+  ...(body ? {body: JSON.stringify(body)} : {}),
+});
+const slotOp = (slot, op, suffix = '') => request(`/provider/slots/${slot}/${op}${suffix}`);
+const checkIds = ['nour','madar'];
+const stores = [1,2,3,4].map(n=>`store-${n}`);
+const dbFile = (cid, slot, g=1) => path.join(DATA,'db',cid,g===1 ? `${slot}.json` : `${slot}.g${g}.json`);
+const readProvider = async () => JSON.parse(await fs.readFile(path.join(DATA,'provider.json'),'utf8'));
+const liveRead = async (cid,slot,p) => fs.readFile(dbFile(cid,slot,p.slots[slot].generation),'utf8');
+const siteApi = cid => `/services/${cid}/db/api/محتوى_الموقع`;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let passed = 0, failed = 0;
 const names = [];
@@ -40,14 +50,14 @@ async function check(name, fn) {
 const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
 
 try {
-  await wait(900);
+  await ready(child);
 
   await check('dashboard loads with demo banner', async () => {
     const r = await fetch(`${base}/`);
     const t = await r.text();
     expect(r.status === 200, `status ${r.status}`);
     expect(t.includes('نموذج محلي تجريبي'), 'missing local-demo banner');
-    expect(t.includes('شركة النور للتجارة'), 'missing synthetic company');
+    expect(t.includes('لا توجد شركات مستضافة بعد') && !t.includes('شركة النور للتجارة') && !t.includes('شركة المدار التقنية'), 'dashboard is not empty');
   });
 
   await check('provider placeholders are visible and disconnected', async () => {
@@ -56,6 +66,31 @@ try {
     expect(t.includes('أماكن حسابات المزوّد'), 'placeholder card missing');
     const count = t.split('غير متصل').length - 1;
     expect(count === 5, `expected 5 disconnected placeholders, found ${count}`);
+  });
+
+  await check('read-only infrastructure mirrors five disconnected dashboard slots with no fabricated account or expiry', async () => {
+    const r=await fetch(`${base}/infrastructure`,{headers:{accept:'application/json'}});
+    const slots=await r.json();
+    expect(slots.length===5 && new Set(slots.map(s=>s.id)).size===5 && slots.every(s=>s.account===null && s.link===null && s.expiry===null && s.status==='غير متصل'),'status page fabricates an assignment');
+    const dashboard=await (await fetch(`${base}/`)).text();
+    const details=await (await fetch(`${base}/infrastructure`)).text();
+    expect(slots.every(s=>dashboard.includes(s.label) && details.includes(s.label)), 'dashboard and status page differ');
+    expect((await request('/infrastructure', {id:'site-host'})).status===405,'status page allows changes');
+  });
+  await check('five simulated infrastructure accounts include site RAM and DB expiry alerts', async () => {
+    const r = await fetch(`${base}/alerts`, {headers:{accept:'application/json'}});
+    const alerts = await r.json();
+    expect(alerts.some(a=>a.slot==='site-host' && a.kind==='resource' && a.text.includes('RAM')), 'no website RAM warning');
+    expect(alerts.some(a=>a.slot==='store-1' && a.kind==='expiry'), 'no DB expiry warning');
+    const page = await (await fetch(`${base}/alerts`)).text();
+    expect(page.includes('الحسابات الخمسة للمختبر'), 'five-account details missing');
+  });
+  await check('two fictional companies can be added concurrently', async () => {
+    const results = await Promise.all([request('/tenants/add',{id:'nour',name:'شركة النور للتجارة',siteTitle:'النور للتجارة'}),
+      request('/tenants/add',{id:'madar',name:'شركة المدار التقنية',siteTitle:'المدار التقنية'})]);
+    expect(results.every(r=>r.status===201), `add status ${results.map(r=>r.status)}`);
+    const page = await (await fetch(`${base}/`)).text();
+    expect(page.includes('شركة النور للتجارة') && page.includes('شركة المدار التقنية'), 'one company lost from registry');
   });
 
   await check('hosted site serves the static page before db exists', async () => {
@@ -94,7 +129,7 @@ try {
     }
   });
 
-  await check('db round-trip routes through the distributor deterministically', async () => {
+  await check('db round-trip aggregates records across shard placement', async () => {
     const w = await fetch(`${base}/services/nour/db/api/طلبات`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -109,11 +144,11 @@ try {
       body: JSON.stringify({ صنف: 'شاي', عدد: 1 }),
     });
     const stored2 = await w2.json();
-    expect(stored2.store === stored.store, 'same collection routed to a different store');
+    expect(stored.id !== stored2.id, 'records do not have individual keys');
     const r = await fetch(`${base}/services/nour/db/api/طلبات`);
     const data = await r.json();
     expect(r.status === 200, `read status ${r.status}`);
-    expect(data.store === stored.store, 'read routed to a different store');
+    expect(data.shards.length === 4 && data.docs.length === 2, 'read did not aggregate all four shards');
     expect(data.docs.some((d) => d.صنف === 'قهوة' && d.عدد === 3), 'stored doc not found');
   });
 
@@ -143,7 +178,7 @@ try {
     expect(counter.value === 1, `counter value ${counter.value}`);
   });
 
-  let siteStore;
+  let siteStore, savedFile;
   await check('site reads content via distributor (miss) then cache (hit)', async () => {
     const first = await fetch(`${base}/sites/nour/`);
     const t1 = await first.text();
@@ -153,9 +188,9 @@ try {
     const t2 = await second.text();
     expect(t2.includes('المصدر: الذاكرة المؤقتة'), 'second load not served from cache');
     const m = await (await fetch(`${base}/services/nour/metrics`)).json();
-    expect(m.requests === 2 && m.cache_misses === 1 && m.cache_hits === 1 && m.db_reads === 1,
+    expect(m.requests === 2 && m.cache_misses === 1 && m.cache_hits === 1 && m.db_reads === 4,
       `unexpected metrics ${JSON.stringify(m)}`);
-    expect(Object.values(m.routes).reduce((a, b) => a + b, 0) === 2, 'routes not recorded');
+    expect(Object.values(m.routes).reduce((a, b) => a + b, 0) === 8, 'routes not recorded');
   });
 
   await check('writing site content invalidates cache and bumps the coordination counter', async () => {
@@ -175,7 +210,8 @@ try {
   });
 
   await check('store failure degrades the site safely without touching other stores', async () => {
-    await fs.writeFile(path.join(ROOT, 'data', 'db', 'nour', `${siteStore}.json`), 'not json', 'utf8');
+    savedFile = await fs.readFile(dbFile('nour',siteStore),'utf8');
+    await fs.writeFile(dbFile('nour',siteStore), 'not json', 'utf8');
     const r = await fetch(`${base}/sites/nour/`);
     const t = await r.text();
     expect(r.status === 200, `status ${r.status}`);
@@ -184,12 +220,11 @@ try {
     expect(!t.includes('تحديث تجريبي'), 'stale cache served despite store failure');
     const m = await (await fetch(`${base}/services/nour/metrics`)).json();
     expect((m.failures[siteStore] ?? 0) >= 1, 'failure not recorded in metrics');
-    let healthy = null;
-    for (const coll of ['طلبات', 'ملاحظات', 'فواتير']) {
-      const res = await (await fetch(`${base}/services/nour/db/api/${encodeURIComponent(coll)}`)).json();
-      if (res.store !== siteStore) { healthy = res; break; }
-    }
-    expect(healthy && Array.isArray(healthy.docs), 'no healthy store kept serving reads');
+    const incomplete = await fetch(`${base}/services/nour/db/api/طلبات`);
+    expect(incomplete.status === 503, 'incomplete collection was served as healthy');
+    const healthy = stores.find(s=>s!==siteStore);
+    expect(JSON.parse(await fs.readFile(dbFile('nour',healthy),'utf8')).collections, 'another shard was damaged');
+    await fs.writeFile(dbFile('nour',siteStore), savedFile, 'utf8');
   });
 
   await check('stores, cache and metrics are isolated per account', async () => {
@@ -197,7 +232,8 @@ try {
     const bt = await before.text();
     expect(!bt.includes('تحديث تجريبي'), 'madar static site shows nour content');
     expect(!bt.includes('المصدر:'), 'madar wired before its pipeline ran');
-    await fetch(`${base}/pipeline/run?account=madar&kind=db`, { method: 'POST' });
+    const [d, c] = await Promise.all([request('/pipeline/run?account=madar&kind=db'),request('/pipeline/run?account=nour&kind=cache')]);
+    expect(d.status===200 && c.status===409 && (await d.json()).stages.length===5, 'parallel pipeline response or stage count wrong');
     await fetch(`${base}/pipeline/run?account=madar&kind=cache`, { method: 'POST' });
     await fetch(`${base}/services/madar/db/api/محتوى_الموقع`, {
       method: 'POST',
@@ -253,8 +289,126 @@ try {
     expect(t.includes('التوجيهات'), 'routing table missing');
     expect(t.includes('من الذاكرة المؤقتة'), 'cache-hit counter missing');
   });
+  await check('parallel tenant writes spread across all four shards without live duplication, then render on one cached page', async () => {
+    const placed = Object.fromEntries(checkIds.map(cid=>[cid,new Map()]));
+    for (let batch=0;batch<16 && checkIds.some(cid=>new Set(placed[cid].values()).size<4);batch++) {
+      await Promise.all(checkIds.flatMap(cid=>Array.from({length:8},async (_,i)=> {
+        const r = await request(siteApi(cid), {عنوان:`row-${cid}-${batch}-${i}`});
+        expect(r.status===201, `parallel write ${r.status}`);
+        const d=await r.json(); placed[cid].set(d.id,d.store);
+      })));
+    }
+    const p = await readProvider();
+    await Promise.all(checkIds.map(async cid => {
+      expect(new Set(placed[cid].values()).size===4, 'all shards did not receive records');
+      const seen = new Set();
+      for (const slot of stores) {
+        const records = JSON.parse(await liveRead(cid,slot,p)).collections['محتوى_الموقع'] ?? [];
+        for (const d of records) {
+          expect(!seen.has(d.id), 'duplicate live record'); seen.add(d.id);
+          if (placed[cid].has(d.id)) expect(placed[cid].get(d.id)===slot, 'wrong shard');
+        }
+      }
+      expect([...placed[cid].keys()].every(id=>seen.has(id)), 'write lost under concurrency');
+      const [site,api] = await Promise.all([fetch(`${base}/sites/${cid}/`).then(r=>r.text()),fetch(`${base}${siteApi(cid)}`).then(r=>r.json())]);
+      expect(api.docs.filter(d=>d.عنوان.startsWith(`row-${cid}-`)).length===placed[cid].size, 'fan-in missing rows');
+      expect(!api.docs.some(d=>d.عنوان.startsWith(`row-${cid==='nour'?'madar':'nour'}-`)), 'tenant leak');
+      expect(api.docs.filter(d=>d.عنوان.startsWith('row-')).every(d=>site.includes(d.عنوان)), 'single page does not render all rows');
+      expect((await (await fetch(`${base}/sites/${cid}/`)).text()).includes('المصدر: الذاكرة المؤقتة'), 'cache did not serve aggregate');
+    }));
+  });
+
+  await check('missing checkpoint rejects a swap without changing the live shard', async () => {
+    const p = await readProvider();
+    const response = await slotOp('store-1', 'replace');
+    expect(response.status===409 && (await readProvider()).slots['store-1'].generation===p.slots['store-1'].generation,'unsafe swap');
+  });
+
+  await check('local checkpoint survives shard damage and restores the prior saved bytes', async () => {
+    const slot='store-1'; const initial=await readProvider();
+    const before=await Promise.all(checkIds.map(cid=>liveRead(cid,slot,initial)));
+    const cp=await slotOp(slot,'checkpoint'); expect(cp.ok,'local checkpoint failed');
+    const id=(await cp.json()).checkpoint_id;
+    await fs.rm(dbFile('nour',slot,initial.slots[slot].generation));
+    const restore=await slotOp(slot,'replace'); expect(restore.ok,`local restore ${restore.status}`);
+    expect((await restore.json()).checkpoint_id===id,'did not use prior checkpoint');
+    const after=await readProvider();
+    const actual=await Promise.all(checkIds.map(cid=>liveRead(cid,slot,after)));
+    expect(JSON.stringify(before)===JSON.stringify(actual),'local restore changed record bytes');
+  });
+
+  for (const slot of stores) await check(`replace ${slot} independently using checked-in checkpoint`, async () => {
+    const before=await readProvider();
+    const others=stores.filter(x=>x!==slot);
+    const originals=await Promise.all(others.flatMap(s=>checkIds.map(cid=>liveRead(cid,s,before))));
+    await Promise.all(checkIds.map(cid=>fs.rm(dbFile(cid,slot,before.slots[slot].generation))));
+    const r=await slotOp(slot,'replace','?fixture=1'); expect(r.ok,`fixture restore ${r.status}`);
+    const output=await r.json(); expect(output.checkpoint_id===`fixture-v1-${slot}` && output.source==='versioned-fixture','wrong checkpoint provenance');
+    const after=await readProvider();
+    expect(after.slots[slot].generation===before.slots[slot].generation+1,'generation not advanced');
+    expect(others.every(s=>after.slots[s].generation===before.slots[s].generation),'other slots changed generation');
+    expect(JSON.stringify(await Promise.all(others.flatMap(s=>checkIds.map(cid=>liveRead(cid,s,after)))))===JSON.stringify(originals),'other slots changed bytes');
+    const fixture=JSON.parse(await fs.readFile(path.join(ROOT,'fixtures','checkpoints',`${slot}.json`),'utf8'));
+    for (const cid of checkIds) expect(JSON.stringify(JSON.parse(await liveRead(cid,slot,after)))===JSON.stringify(fixture.tenants[cid]),'partition did not restore exact records');
+  });
+
+  await check('switch one site origin behind an unchanged local URL and persist it across restart', async () => {
+    const url=`${base}/sites/nour/`;
+    const a=await fetch(url); const b=await fetch(`${base}/sites/madar/`);
+    expect(a.headers.get('x-lab-origin')==='origin-1' && b.headers.get('x-lab-origin')==='origin-1','wrong initial origins');
+    const swap=await request('/provider/site-origin/switch?account=nour'); expect(swap.ok,'origin swap failed');
+    const stopped=once(child,'exit'); child.kill(); await stopped;
+    child=start(); await ready(child);
+    const c=await fetch(url); const d=await fetch(`${base}/sites/madar/`);
+    expect(c.url===url && c.ok && c.headers.get('x-lab-origin')==='origin-2' && d.headers.get('x-lab-origin')==='origin-1','site routing not persisted or other site changed');
+    const page=await c.text(); expect(stores.every((s,i)=>page.includes(`استرجاع nour · مخزن ${i+1}`)) && !page.includes('استرجاع madar'),'restored site content not composed across four shards');
+  });
+  await check('tenant configuration rejects a shared repo and invalid branch', async () => {
+    expect((await request('/tenants/add',{id:'third',name:'تجربة',repo:'DEMO-LAB/NOUR'})).status===409,'accepted repo assigned to another company');
+    expect((await request('/tenants/add',{id:'third',name:'تجربة',repo:'demo-lab/third',branch:'main'})).status===400,'accepted source branch for checkpoint storage');
+  });
+  await check('two Git data branches keep latest complete compressed checkpoints separate; clean host recovers when old host is offline', async () => {
+    const git = (cwd, args, input) => {
+      const run=spawnSync('git',args,{cwd,input, env:{...process.env,GIT_AUTHOR_NAME:'Lab Test',GIT_AUTHOR_EMAIL:'lab@example.invalid',GIT_COMMITTER_NAME:'Lab Test',GIT_COMMITTER_EMAIL:'lab@example.invalid'}});
+      if(run.status!==0) throw new Error(run.stderr?.toString() ?? 'git failed');
+      return run.stdout;
+    };
+    const bundles = {};
+    for (const cid of checkIds) {
+      const repo=path.join(DATA,`git-${cid}`); await fs.mkdir(repo);
+      git(repo,['init','-b','data-checkpoints']);
+      for (const why of ['first','latest']) {
+        if (why==='latest') expect((await request(siteApi(cid),{عنوان:`latest-only-${cid}`})).ok,'test write failed');
+        const resp=await fetch(`${base}/checkpoints/${cid}.json.gz`);
+        expect(resp.ok,'checkpoint download failed');
+        const archive=Buffer.from(await resp.arrayBuffer());
+        const decoded=JSON.parse(gunzipSync(archive));
+        expect(Object.keys(decoded.shards).length===4 && decoded.destination.repo===`demo-lab/${cid}`,'wrong checkpoint identity');
+        await fs.writeFile(path.join(repo,'latest.json.gz'),archive);
+        git(repo,['add','latest.json.gz']); git(repo,['commit','-m',why]);
+      }
+      const fresh=path.join(DATA,`checkout-${cid}`);
+      git(DATA,['clone','--no-local','--single-branch','--branch','data-checkpoints',repo,fresh]);
+      bundles[cid]=path.join(fresh,'latest.json.gz');
+    }
+    const stopped=once(child,'exit'); child.kill(); await stopped;
+    const clean=path.join(DATA,'clean-server');
+    const restore = (src,tenant,repo,branch='data-checkpoints') => spawnSync(process.execPath,['server.mjs','restore',src,tenant,repo,branch],{cwd:ROOT, env:{...process.env,LAB_DATA_DIR:clean},encoding:'utf8'});
+    expect(restore(bundles.madar,'nour','demo-lab/nour').status!==0,'restored another tenant archive');
+    expect(restore(bundles.nour,'nour','demo-lab/nour','data-other').status!==0,'restored from unexpected data branch');
+    const broken=JSON.parse(gunzipSync(await fs.readFile(bundles.nour))); delete broken.shards['store-1'];
+    const partial=path.join(DATA,'partial.gz'); await fs.writeFile(partial,gzipSync(JSON.stringify(broken)));
+    expect(restore(partial,'nour','demo-lab/nour').status!==0,'accepted incomplete checkpoint');
+    expect(!(await fs.readdir(DATA)).includes('clean-server'),'rejected archive created a partial host');
+    const ok=restore(bundles.nour,'nour','demo-lab/nour'); expect(ok.status===0,ok.stderr);
+    child=start(clean); await ready(child);
+    const resp=await fetch(`${base}/sites/nour/`); const page=await resp.text();
+    expect(resp.ok && page.includes('latest-only-nour') && !page.includes('latest-only-madar') && stores.every((slot,i)=>page.includes(`استرجاع nour · مخزن ${i+1}`)), 'fresh host did not serve latest complete, isolated content');
+    expect((await fetch(`${base}/sites/madar/`)).status===404,'clean host restored an unrequested tenant');
+  });
 } finally {
-  child.kill();
+  if (child.exitCode===null && child.signalCode===null) { const stopped=once(child,'exit'); child.kill(); await stopped; }
+  await fs.rm(DATA, {recursive:true, force:true});
 }
 
 await fs.writeFile(path.join(ROOT, 'run-results.json'), JSON.stringify({
