@@ -133,6 +133,7 @@ async function ensureProvider() {
     p.slots[store] ??= {
       status: 'يعمل',
       generation: 1,
+      fixture_binding: `sim-${randomUUID()}`,
       trial_days: TRIAL_DAYS,
       started_at: new Date(Date.now() - SLOT_SEED[store].days_ago * 86400000).toISOString(),
       usage: { ram: SLOT_SEED[store].ram, disk: SLOT_SEED[store].disk },
@@ -141,6 +142,7 @@ async function ensureProvider() {
       resumed_from: null,
     };
   }
+  for (const {store} of PROVIDER_SLOTS) p.slots[store].fixture_binding ??= `sim-${randomUUID()}`;
   p.site_host ??= { trial_days: TRIAL_DAYS, started_at: new Date(Date.now()-25*86400000).toISOString(), usage: {ram: 91, disk: 42} };
   for (const cid of Object.keys(COMPANIES)) p.site_origins[cid] ??= SITE_ORIGINS[0];
   await writeProvider(p);
@@ -199,8 +201,8 @@ async function getServices(cid) {
 // ------------------------------------------------------------ mini database
 // Tiny file-backed JSON document stores per account. They stand in for real
 // database services so the panel flow can be tested without any provisioning.
-async function dbRead(cid, store, generation) {
-  const data = JSON.parse(await fs.readFile(dbFile(cid, store, generation), 'utf8'));
+async function dbRead(cid, store, generation, month) {
+  const data = expandPartitions(JSON.parse(await fs.readFile(dbFile(cid, store, generation), 'utf8')), month);
   validateRecords(data, store);
   return data;
 }
@@ -216,9 +218,9 @@ function routeStore(collection, id) {
   for (const ch of `${collection}:${id}`) h = (h * 31 + ch.codePointAt(0)) >>> 0;
   return DB_STORES[h % DB_STORES.length];
 }
-async function readCollection(cid, collection, provider) {
+async function readCollection(cid, collection, provider, month) {
   const results = await Promise.allSettled(DB_STORES.map(async (store) => {
-    const data = await dbRead(cid, store, provider.slots[store].generation);
+    const data = await dbRead(cid, store, provider.slots[store].generation, month);
     return Object.hasOwn(data.collections, collection) ? data.collections[collection] : [];
   }));
   const missing = DB_STORES.filter((_, i) => results[i].status === 'rejected');
@@ -230,17 +232,94 @@ function invalidateContent(cid) {
   cacheNs(cid).delete(SITE_CACHE_KEY);
 }
 async function dbAddDoc(cid, collection, doc) {
-  const stored = { ...doc, id: randomUUID() };
+  const stored = { ...doc, id: randomUUID(), created_at: doc.created_at ?? new Date().toISOString() };
   const store = routeStore(collection, stored.id);
   await withLock(`slot:${store}`, async () => {
     const generation = (await readProvider()).slots[store].generation;
     const data = await dbRead(cid, store, generation);
     const docs = Object.hasOwn(data.collections, collection) ? data.collections[collection] : [];
     Object.defineProperty(data.collections, collection, { value: [...docs, stored], writable: true, enumerable: true, configurable: true });
-    await atomicJson(dbFile(cid, store, generation), data);
+    await atomicJson(dbFile(cid, store, generation), partitionForDisk(data));
     if (collection === SITE_COLLECTION) invalidateContent(cid);
   });
+  if (collection === SITE_COLLECTION) await queueSiteReplica(cid);
   return { stored, store };
+}
+
+const monthOf = d => /^\d{4}-(0[1-9]|1[0-2])/.test(d.created_at ?? '') ? d.created_at.slice(0,7) : 'legacy';
+function partitionForDisk(data) {
+  const partitions = Object.create(null);
+  for (const [name, records] of Object.entries(data.collections)) {
+    for (const d of records) {
+      const month = monthOf(d);
+      partitions[month] ??= Object.create(null);
+      (partitions[month][name] ??= []).push(d);
+    }
+  }
+  return { format: 2, partitions };
+}
+function expandPartitions(raw, month) {
+  // Legacy files and checked-in synthetic fixtures use the portable format.
+  if (raw.format !== 2) {
+    if (!month) return raw;
+    return { collections: Object.fromEntries(Object.entries(raw.collections).map(([n, docs]) => [n, docs.filter(d=>monthOf(d)===month)])) };
+  }
+  if (!raw.partitions || Object.getPrototypeOf(raw.partitions) !== Object.prototype) throw new Error('invalid shard partitions');
+  const collections = Object.create(null);
+  for (const [key,bucket] of Object.entries(raw.partitions)) {
+    if (month && key !== month) continue;
+    if (!bucket || Object.getPrototypeOf(bucket) !== Object.prototype) throw new Error('invalid partition bucket');
+    for (const [name, records] of Object.entries(bucket)) {
+      if (!Array.isArray(records) || records.some(d=>monthOf(d)!==key)) throw new Error('record in wrong month');
+      (collections[name] ??= []).push(...records);
+    }
+  }
+  return { collections: { ...collections } };
+}
+
+// Optional read replica for the simulated site collection. On source commit,
+// queue a complete immutable snapshot tagged with source version. Publication
+// is delayed; newer versions never get overwritten by older ones. Reads from
+// the primary and public site are unchanged. Replica memory is per tenant.
+const REPLICA_LAG_MS = 500;
+const replicas = new Map();
+function publishDueReplica(cid) {
+  const state = replicas.get(cid);
+  if (state?.pending && state.pending.visibleAt <= Date.now()) {
+    state.snapshot = state.pending;
+    state.pending = null;
+  }
+  return state?.snapshot;
+}
+async function queueSiteReplica(cid) {
+  const state = replicas.get(cid);
+  if (!state) return;
+  const sourceVersion = versions.get(cid) ?? 0;
+  const data = await readCollection(cid, SITE_COLLECTION, await readProvider());
+  if (data.missing.length || sourceVersion !== (versions.get(cid) ?? 0) || replicas.get(cid) !== state) return;
+  publishDueReplica(cid);
+  state.pending = { docs: data.docs, version: sourceVersion, visibleAt: Date.now() + REPLICA_LAG_MS };
+}
+
+// Local capacity control only: different modeled vCPU/RAM choices impose a
+// work concurrency gate and aggregate-cache byte limit, not actual resources.
+const CAPACITY = { base: { cpu: 1, ram: 1024 }, boosted: { cpu: 2, ram: 8192 } };
+const capacityStates = new Map();
+function capacityFor(cid) {
+  if (!capacityStates.has(cid)) capacityStates.set(cid, { tier:'base', active:0, peak:0, waiting:[] });
+  return capacityStates.get(cid);
+}
+function drainCapacity(cid) {
+  const state = capacityFor(cid);
+  while (state.active < CAPACITY[state.tier].cpu && state.waiting.length) {
+    const { fn,resolve,reject } = state.waiting.shift();
+    state.active++;
+    state.peak=Math.max(state.peak,state.active);
+    Promise.resolve().then(fn).then(resolve,reject).finally(()=>{state.active--; drainCapacity(cid);});
+  }
+}
+function inCapacity(cid, fn) {
+  return new Promise((resolve,reject)=>{capacityFor(cid).waiting.push({fn,resolve,reject});drainCapacity(cid);});
 }
 
 // ---------------------------------------------------------------- mini cache
@@ -326,7 +405,7 @@ async function loadSiteContent(cid) {
     for (const store of combined.missing) m.failures[store] = (m.failures[store] ?? 0) + 1;
     source = combined.missing.length ? 'degraded' : 'db';
     docs = source === 'degraded' ? [] : combined.docs;
-    if (source === 'db' && stamps && v === (versions.get(cid) ?? 0)) cacheSet(cid, SITE_CACHE_KEY, { docs, identity, stamps }, SITE_CACHE_TTL);
+    if (source === 'db' && stamps && v === (versions.get(cid) ?? 0) && Buffer.byteLength(JSON.stringify(docs)) <= CAPACITY[capacityFor(cid).tier].ram) cacheSet(cid, SITE_CACHE_KEY, { docs, identity, stamps }, SITE_CACHE_TTL);
   }
   m.last_source = source;
   m.last_ms = Math.round((performance.now() - t0) * 100) / 100;
@@ -336,7 +415,7 @@ async function serveSite(cid, originIndex = 0) {
   const services = await getServices(cid);
   const shell = await fs.readFile(siteFile(cid, originIndex), 'utf8');
   if (services.db) {
-    const data = await loadSiteContent(cid);
+    const data = await inCapacity(cid, () => loadSiteContent(cid));
     return shell.replace('<!--LAB_CONTENT-->', () => renderSiteContent({ ...data, ms: metricsNs(cid).last_ms }));
   }
   return shell;
@@ -458,6 +537,9 @@ async function replaceSlot(slot, useFixture) {
   if (!active.length || !isDeepStrictEqual(Object.keys(snap.tenants).sort(), active)) throw error(409, 'الشركات المسجلة لا تطابق نقطة الحفظ');
   for (const cid of active) validateRecords(snap.tenants[cid], slot);
   const next = s.generation + 1;
+  // This opaque local marker stands in for a new binding. No provider key is
+  // accepted, recorded, returned to clients, or included in checkpoints.
+  const replacementBinding = `sim-${randomUUID()}`;
   // Stage and verify the replacement before atomically moving the pointer.
   // Old files are retained; neither an incomplete copy nor a bad checkpoint
   // changes the live shard. This is a restore, not a replay of later writes.
@@ -468,11 +550,11 @@ async function replaceSlot(slot, useFixture) {
   const run = { slot, generation: next, checkpoint_id: snap.checkpoint_id, source: useFixture ? 'versioned-fixture' : 'local', finished_at: new Date().toISOString() };
   await withLock('provider', async () => {
     const current = await readProvider();
-    Object.assign(current.slots[slot], { generation: next, replaced_at: run.finished_at, resumed_from: snap.checkpoint_id, started_at: run.finished_at, usage: { ram: 12, disk: 8 } });
+    Object.assign(current.slots[slot], { generation: next, fixture_binding: replacementBinding, replaced_at: run.finished_at, resumed_from: snap.checkpoint_id, started_at: run.finished_at, usage: { ram: 12, disk: 8 } });
     current.swaps = [run, ...current.swaps].slice(0,20);
     await writeProvider(current);
   });
-  for (const cid of active) invalidateContent(cid);
+  for (const cid of active) { invalidateContent(cid); replicas.delete(cid); }
   return run;
 }
 
@@ -720,6 +802,17 @@ async function infrastructureStatus() {
       status: a?.status === 'connected' ? 'متصل' : 'غير متصل' };
   });
 }
+async function renderInfrastructure() {
+  const provider = await readProvider();
+  const rows = infrastructureSlots.map(([id,label]) => `<tr><td>${esc(label)}</td><td><code>${id}</code></td><td>${id === 'site-host' ? 'عنوان الموقع المحلي ← مصدر العرض' : `الموزّع ← جزء واحد لكل سجل · الجيل ${toArNum(provider.slots[id].generation)} · ${provider.slots[id].resumed_from ? 'استُبدل الربط المحاكى' : 'ربط محلي محاكى'}`}</td></tr>`).join('');
+  return pageShell('حالة البنية التحتية', `${headerHtml()}<main>${providerPlaceholdersCard(await infrastructureStatus(),true)}
+    <section class="card full"><h2>كيف ترتبط الخانات داخل التطبيق؟</h2>
+      <p class="sub">عنوان الموقع ← قارئ التطبيق والموزّع ← أربع حصص بيانات. القارئ يجمع النتائج ويستخدم كاش الشركة. قواعد البيانات لا تتصل ببعضها مباشرة.</p>
+      <table><thead><tr><th>الخانة</th><th>معرّف ثابت (غير سرّي)</th><th>الربط في المحاكاة</th></tr></thead><tbody>${rows}</tbody></table>
+      <p class="note">عند الاستبدال يبقى معرّف الخانة نفسه: استرجاع نقطة الحفظ ← التحقق من البيانات في الجيل الجديد ← تفعيل مرجع الربط الجديد لهذه الخانة فقط، دون إعادة استخدام المرجع السابق. إذا فشل التحقق يبقى الربط السابق. لا توجد روابط حقيقية أو بيانات دخول.</p>
+    </section></main>`);
+}
+
 function providerPlaceholdersCard(slots, details=false) {
   const rows = slots.map(s => `<tr><td>${esc(s.label)}</td><td><span class="badge badge-off">${esc(s.status)}</span></td><td>${esc(s.account ?? 'غير معيّن')}</td>${details ? `<td>${esc(s.link ?? 'لا يوجد')}</td><td>${s.expiry ? `${esc(s.expiry.slice(0,10))} · ${toArNum(s.left)} يوم` : 'غير معروف'}</td>` : ''}</tr>`).join('');
   return `<section class="card ${details ? 'full' : ''}"><div class="row-between"><h2>أماكن حسابات المزوّد (Botkeep)</h2>${details ? '' : '<a class="link-btn" href="/infrastructure">حالة الحسابات</a>'}</div>
@@ -827,6 +920,12 @@ ${tabsHtml(active.id)}
   </section>
 
   ${dataPathCard(active, m)}
+  <section class="card"><h2>مراحل توسّع قواعد البيانات</h2><p class="sub">محاكاة محلية لكل شركة، وليست ترقية موارد فعلية.</p><ol class="stages">
+    <li><span class="mark">١</span><span>ترقية عمودية: مسار واحد أو مساران للقراءة، مع حدّ مختلف للكاش.</span></li>
+    <li><span class="mark">٢</span><span>نسخة قراءة اختيارية بتأخير؛ الكتابة تبقى في المصدر.</span></li>
+    <li><span class="mark">٣</span><span>تقسيم السجلات حسب الشهر داخل كل مخزن.</span></li>
+    <li><span class="mark">٤</span><span>توزيع السجلات على أربعة مخازن وجمعها في صفحة واحدة.</span></li></ol>
+    <div class="actions"><form method="post" action="/scaling/${active.id}/capacity?tier=${capacityFor(active.id).tier==='base'?'boosted':'base'}"><button class="btn btn-alt btn-sm">تبديل السعة المحاكاة</button></form><form method="post" action="/scaling/${active.id}/replica"><button class="btn btn-sm" ${services.db ? '' : 'disabled'}>تشغيل نسخة القراءة</button></form></div></section>
   ${providerPlaceholdersCard(slots)}
   ${addCompanyCard()}
   ${alertsCard(p)}
@@ -987,6 +1086,33 @@ const server = http.createServer(async (req, res) => {
       const tenant = await withLock('registry', () => addTenant(data));
       return wantsJson ? json(res, 201, tenant) : redirect(`/?account=${tenant.id}`);
     }
+    const scale = url.pathname.match(/^\/scaling\/([a-z][a-z0-9-]*)\/(capacity|replica)$/);
+    if (scale) {
+      const [,cid,kind] = scale;
+      if (!COMPANIES[cid]) throw error(404,'شركة غير معروفة');
+      if (kind==='capacity') {
+        const state=capacityFor(cid);
+        if (req.method==='GET') return json(res,200,{tier:state.tier,peak:state.peak,...CAPACITY[state.tier]});
+        if (req.method==='POST') {
+          const tier=url.searchParams.get('tier');
+          if (!Object.hasOwn(CAPACITY,tier)) throw error(400,'السعة غير صالحة');
+          state.tier=tier; state.peak=state.active; invalidateContent(cid); drainCapacity(cid);
+          return wantsJson ? json(res,200,{tier,...CAPACITY[tier]}) : redirect(`/?account=${cid}`);
+        }
+      } else {
+        if (!(await getServices(cid)).db) throw error(409,'شغّل المخازن أولاً');
+        if (req.method==='POST') {
+          replicas.set(cid,{snapshot:null,pending:null}); await queueSiteReplica(cid);
+          return wantsJson ? json(res,202,{lag_ms:REPLICA_LAG_MS}) : redirect(`/?account=${cid}`);
+        }
+        if (req.method==='GET') {
+          const snapshot=publishDueReplica(cid);
+          if (!snapshot) return json(res,503,{status:replicas.has(cid)?'pending':'disabled'});
+          return json(res,200,{source_version:snapshot.version, primary_version:versions.get(cid)??0, docs:snapshot.docs});
+        }
+      }
+      return plain(res,405,'طريقة غير مدعومة');
+    }
     const archive = url.pathname.match(/^\/checkpoints\/([a-z][a-z0-9-]*)\.json\.gz$/);
     if (archive && req.method === 'GET') {
       if (!COMPANIES[archive[1]]) throw error(404, 'حساب غير معروف');
@@ -997,7 +1123,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/infrastructure') {
       if (req.method !== 'GET') return plain(res,405,'صفحة للقراءة فقط');
       const slots = await infrastructureStatus();
-      return wantsJson ? json(res, 200, slots) : html(res,200,pageShell('حالة البنية التحتية', `${headerHtml()}<main>${providerPlaceholdersCard(slots,true)}</main>`));
+      return wantsJson ? json(res, 200, slots) : html(res,200,await renderInfrastructure());
     }
     if (url.pathname === '/alerts' && req.method === 'GET') {
       return wantsJson ? json(res, 200, computeAlerts(await readProvider())) : html(res, 200, await renderAlertsPage());
@@ -1069,7 +1195,9 @@ const server = http.createServer(async (req, res) => {
       if (!services.db) return plain(res, 404, 'خدمة قاعدة البيانات غير موجودة — شغّل خط الأنابيب أولاً');
       if (!collection && req.method === 'GET') return html(res, 200, await renderDbPage(cid));
       if (collection && req.method === 'GET') {
-        const { docs, missing } = await readCollection(cid, collection, await readProvider());
+        const month=url.searchParams.get('month');
+        if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw error(400,'الشهر غير صالح');
+        const { docs, missing } = await readCollection(cid, collection, await readProvider(), month);
         return missing.length ? json(res, 503, { collection, missing }) : json(res, 200, { collection, shards: DB_STORES, docs });
       }
       if (collection && req.method === 'POST') {
@@ -1079,6 +1207,7 @@ const server = http.createServer(async (req, res) => {
           try { doc = JSON.parse(raw); } catch { return json(res, 400, { error: 'JSON غير صالح' }); }
         }
         if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return json(res, 400, { error: 'السجل يجب أن يكون كائناً' });
+        if (doc.created_at !== undefined && (typeof doc.created_at !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])-\d{2}T/.test(doc.created_at) || !Number.isFinite(Date.parse(doc.created_at)))) throw error(400,'تاريخ السجل غير صالح');
         const { stored, store } = await dbAddDoc(cid, collection, doc);
         if (collection === SITE_COLLECTION) await cacheBump(cid, 'تحديثات_الموقع');
         return json(res, 201, { ...stored, store, store_label: STORE_LABELS[store] });

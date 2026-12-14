@@ -35,16 +35,20 @@
     "dashboard shows the data-path card with routing state",
     "parallel tenant writes spread across all four shards without live duplication, then render on one cached page",
     "missing checkpoint rejects a swap without changing the live shard",
-    "local checkpoint survives shard damage and restores the prior saved bytes",
+    "local checkpoint survives shard damage and restores the prior saved records",
+    "failed validation keeps all previous simulated bindings",
     "replace store-1 independently using checked-in checkpoint",
     "replace store-2 independently using checked-in checkpoint",
     "replace store-3 independently using checked-in checkpoint",
     "replace store-4 independently using checked-in checkpoint",
     "switch one site origin behind an unchanged local URL and persist it across restart",
+    "monthly partitions stay inside each shard and month reads exclude other months",
+    "read replica lags and converges after a primary write without crossing tenants",
+    "simulated capacity changes tenant cache ceiling and concurrency without changing another tenant",
     "tenant configuration rejects a shared repo and invalid branch",
     "two Git data branches keep latest complete compressed checkpoints separate; clean host recovers when old host is offline"
   ],
-  "passed": 31,
+  "passed": 35,
   "failed": 0,
   "note": "All local and synthetic: no external provisioning, no provider accounts, no real data. Pipeline stages are simulated; stores are local JSON files, cache is in-process and volatile; data-path numbers are local measurements on this machine only."
 }

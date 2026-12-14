@@ -28,6 +28,13 @@ const slotOp = (slot, op, suffix = '') => request(`/provider/slots/${slot}/${op}
 const checkIds = ['nour','madar'];
 const stores = [1,2,3,4].map(n=>`store-${n}`);
 const dbFile = (cid, slot, g=1) => path.join(DATA,'db',cid,g===1 ? `${slot}.json` : `${slot}.g${g}.json`);
+function records(raw) {
+  const obj=JSON.parse(raw);
+  if (obj.format!==2) return obj.collections;
+  const out={};
+  for (const bucket of Object.values(obj.partitions)) for (const [n,docs] of Object.entries(bucket)) (out[n]??=[]).push(...docs);
+  return out;
+}
 const readProvider = async () => JSON.parse(await fs.readFile(path.join(DATA,'provider.json'),'utf8'));
 const liveRead = async (cid,slot,p) => fs.readFile(dbFile(cid,slot,p.slots[slot].generation),'utf8');
 const siteApi = cid => `/services/${cid}/db/api/محتوى_الموقع`;
@@ -223,7 +230,7 @@ try {
     const incomplete = await fetch(`${base}/services/nour/db/api/طلبات`);
     expect(incomplete.status === 503, 'incomplete collection was served as healthy');
     const healthy = stores.find(s=>s!==siteStore);
-    expect(JSON.parse(await fs.readFile(dbFile('nour',healthy),'utf8')).collections, 'another shard was damaged');
+    expect(records(await fs.readFile(dbFile('nour',healthy),'utf8')), 'another shard was damaged');
     await fs.writeFile(dbFile('nour',siteStore), savedFile, 'utf8');
   });
 
@@ -290,6 +297,7 @@ try {
     expect(t.includes('من الذاكرة المؤقتة'), 'cache-hit counter missing');
   });
   await check('parallel tenant writes spread across all four shards without live duplication, then render on one cached page', async () => {
+    for (const cid of checkIds) expect((await request(`/scaling/${cid}/capacity?tier=boosted`)).ok,'could not set simulated cache capacity');
     const placed = Object.fromEntries(checkIds.map(cid=>[cid,new Map()]));
     for (let batch=0;batch<16 && checkIds.some(cid=>new Set(placed[cid].values()).size<4);batch++) {
       await Promise.all(checkIds.flatMap(cid=>Array.from({length:8},async (_,i)=> {
@@ -303,8 +311,8 @@ try {
       expect(new Set(placed[cid].values()).size===4, 'all shards did not receive records');
       const seen = new Set();
       for (const slot of stores) {
-        const records = JSON.parse(await liveRead(cid,slot,p)).collections['محتوى_الموقع'] ?? [];
-        for (const d of records) {
+        const shardDocs = records(await liveRead(cid,slot,p))['محتوى_الموقع'] ?? [];
+        for (const d of shardDocs) {
           expect(!seen.has(d.id), 'duplicate live record'); seen.add(d.id);
           if (placed[cid].has(d.id)) expect(placed[cid].get(d.id)===slot, 'wrong shard');
         }
@@ -324,7 +332,7 @@ try {
     expect(response.status===409 && (await readProvider()).slots['store-1'].generation===p.slots['store-1'].generation,'unsafe swap');
   });
 
-  await check('local checkpoint survives shard damage and restores the prior saved bytes', async () => {
+  await check('local checkpoint survives shard damage and restores the prior saved records', async () => {
     const slot='store-1'; const initial=await readProvider();
     const before=await Promise.all(checkIds.map(cid=>liveRead(cid,slot,initial)));
     const cp=await slotOp(slot,'checkpoint'); expect(cp.ok,'local checkpoint failed');
@@ -334,9 +342,20 @@ try {
     expect((await restore.json()).checkpoint_id===id,'did not use prior checkpoint');
     const after=await readProvider();
     const actual=await Promise.all(checkIds.map(cid=>liveRead(cid,slot,after)));
-    expect(JSON.stringify(before)===JSON.stringify(actual),'local restore changed record bytes');
+    expect(JSON.stringify(before.map(records))===JSON.stringify(actual.map(records)),'local restore changed records');
   });
 
+  await check('failed validation keeps all previous simulated bindings', async () => {
+    const slot='store-3';
+    const cp=await slotOp(slot,'checkpoint'); expect(cp.ok,'checkpoint setup failed');
+    const {checkpoint_id}=await cp.json();
+    const state=await readProvider();
+    const file=path.join(DATA,'checkpoints',slot,`${checkpoint_id}.json`);
+    const invalid=JSON.parse(await fs.readFile(file)); invalid.tenants.nour.collections={missing:'invalid'};
+    await fs.writeFile(file,JSON.stringify(invalid));
+    expect(!(await slotOp(slot,'replace')).ok,'invalid checkpoint activated');
+    expect(JSON.stringify(await readProvider())===JSON.stringify(state),'failed restore changed provider mapping');
+  });
   for (const slot of stores) await check(`replace ${slot} independently using checked-in checkpoint`, async () => {
     const before=await readProvider();
     const others=stores.filter(x=>x!==slot);
@@ -347,6 +366,11 @@ try {
     const after=await readProvider();
     expect(after.slots[slot].generation===before.slots[slot].generation+1,'generation not advanced');
     expect(others.every(s=>after.slots[s].generation===before.slots[s].generation),'other slots changed generation');
+    expect(after.slots[slot].fixture_binding!==before.slots[slot].fixture_binding && others.every(s=>after.slots[s].fixture_binding===before.slots[s].fixture_binding),'bindings not isolated or old binding was reused');
+    expect(JSON.stringify(after.site_origins)===JSON.stringify(before.site_origins),'web host mapping changed during DB swap');
+    const mapping=await (await fetch(`${base}/infrastructure`)).text();
+    expect(mapping.includes(`<code>${slot}</code>`) && mapping.includes('<code>site-host</code>'),'stable routing IDs absent');
+    expect(!mapping.includes(after.slots[slot].fixture_binding) && !JSON.stringify(output).includes(after.slots[slot].fixture_binding),'simulated binding value leaked');
     expect(JSON.stringify(await Promise.all(others.flatMap(s=>checkIds.map(cid=>liveRead(cid,s,after)))))===JSON.stringify(originals),'other slots changed bytes');
     const fixture=JSON.parse(await fs.readFile(path.join(ROOT,'fixtures','checkpoints',`${slot}.json`),'utf8'));
     for (const cid of checkIds) expect(JSON.stringify(JSON.parse(await liveRead(cid,slot,after)))===JSON.stringify(fixture.tenants[cid]),'partition did not restore exact records');
@@ -362,6 +386,50 @@ try {
     const c=await fetch(url); const d=await fetch(`${base}/sites/madar/`);
     expect(c.url===url && c.ok && c.headers.get('x-lab-origin')==='origin-2' && d.headers.get('x-lab-origin')==='origin-1','site routing not persisted or other site changed');
     const page=await c.text(); expect(stores.every((s,i)=>page.includes(`استرجاع nour · مخزن ${i+1}`)) && !page.includes('استرجاع madar'),'restored site content not composed across four shards');
+  });
+  await check('monthly partitions stay inside each shard and month reads exclude other months', async () => {
+    const entries = await Promise.all(checkIds.flatMap(cid=> ['2026-01','2026-02'].map(async month=> {
+      const r=await request(`/services/${cid}/db/api/monthly`,{title: `${cid}:${month}`,created_at: `${month}-05T00:00:00Z`});
+      expect(r.status===201,'monthly write failed'); return {cid,month,doc:await r.json()};
+    })));
+    const p=await readProvider();
+    for (const {cid,month,doc} of entries) {
+      const data=JSON.parse(await liveRead(cid,doc.store,p));
+      expect(data.partitions[month].monthly.some(d=>d.id===doc.id),'wrong on-disk bucket');
+      const exact=await (await fetch(`${base}/services/${cid}/db/api/monthly?month=${month}`)).json();
+      expect(exact.docs.length===1 && exact.docs[0].id===doc.id,'month query returned wrong records');
+    }
+  });
+  await check('read replica lags and converges after a primary write without crossing tenants', async () => {
+    const endpoint=`${base}/scaling/nour/replica`;
+    const start=await request('/scaling/nour/replica'); expect(start.status===202,'replica not accepted');
+    const waitMs=(await start.json()).lag_ms;
+    expect((await fetch(endpoint)).status===503,'initial lag not modeled');
+    await wait(waitMs+25);
+    expect((await fetch(endpoint)).ok,'initial replica did not become ready');
+    expect((await request(siteApi('nour'),{عنوان:'only-on-primary-for-a-moment'})).ok,'primary write failed');
+    const old=await (await fetch(endpoint)).json();
+    expect(old.primary_version>old.source_version && !old.docs.some(d=>d.عنوان==='only-on-primary-for-a-moment'),'replica did not lag');
+    const primary=await (await fetch(`${base}${siteApi('nour')}`)).json();
+    expect(primary.docs.some(d=>d.عنوان==='only-on-primary-for-a-moment'),'primary not current');
+    await wait(waitMs+25);
+    const synced=await (await fetch(endpoint)).json();
+    expect(synced.primary_version===synced.source_version && synced.docs.some(d=>d.عنوان==='only-on-primary-for-a-moment') && !synced.docs.some(d=>d.عنوان?.includes('madar')),'replica did not isolate or converge');
+    expect((await fetch(`${base}/scaling/madar/replica`)).status===503,'other tenant replica unexpectedly running');
+  });
+  await check('simulated capacity changes tenant cache ceiling and concurrency without changing another tenant', async () => {
+    const details=cid=>fetch(`${base}/scaling/${cid}/capacity`).then(r=>r.json());
+    const madar=await details('madar');
+    await request(siteApi('nour'),{عنوان:'fat record',نص:'ز'.repeat(1800)});
+    const load=()=>fetch(`${base}/sites/nour/`).then(r=>r.text());
+    await request('/scaling/nour/capacity?tier=base');
+    for (const t of await Promise.all([load(),load(),load(),load()])) expect(t.includes('المصدر: قاعدة البيانات'),'base cache exceeded its ceiling');
+    expect((await details('nour')).peak===1,'base worker gate not applied');
+    await request('/scaling/nour/capacity?tier=boosted');
+    await Promise.all([load(),load(),load(),load()]);
+    expect((await details('nour')).peak===2,'boosted gate not applied');
+    expect((await load()).includes('المصدر: الذاكرة المؤقتة'),'boosted cache did not keep the larger page');
+    expect(JSON.stringify(madar)===JSON.stringify(await details('madar')),'other tenant capacity changed');
   });
   await check('tenant configuration rejects a shared repo and invalid branch', async () => {
     expect((await request('/tenants/add',{id:'third',name:'تجربة',repo:'DEMO-LAB/NOUR'})).status===409,'accepted repo assigned to another company');
