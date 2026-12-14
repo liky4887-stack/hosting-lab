@@ -1,0 +1,9 @@
+{
+  "node": "v22.24.0",
+  "processes": 1,
+  "fixtureSites": 1,
+  "checks": "home, uncached CSS, cached CSS, outdated validator, unknown page, unsupported method",
+  "fullCssBodyBytes": 2153,
+  "revalidatedCssBodyBytes": 0,
+  "note": "No performance or server capacity inferred. The 304 still sends headers and makes a local HTTP round trip."
+}
