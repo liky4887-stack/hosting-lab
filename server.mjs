@@ -1,6 +1,7 @@
 // Hosting Lab — local prototype of a multi-account hosting panel.
 // Everything here is local and synthetic: fictional companies, simulated
-// server meters, and backups that never leave this machine.
+// server meters, a simulated provisioning pipeline, and databases/caches/
+// backups that never leave this machine.
 // Run with Node 22:  node server.mjs   then open http://127.0.0.1:7300/
 
 import http from 'node:http';
@@ -11,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(ROOT, 'data');
 const PORT = Number(process.env.PORT) || 7300;
+const MAX_BODY = 64 * 1024;
 
 // Synthetic accounts. No real company data anywhere in this project.
 const COMPANIES = {
@@ -22,7 +24,6 @@ const COMPANIES = {
     siteTitle: 'النور للتجارة',
     siteText: 'موقع تجريبي مستضاف محلياً داخل مختبر الاستضافة.',
     accent: '#f2b544',
-    service: { type: 'موقع ثابت', status: 'يعمل', region: 'محلي (هذا الجهاز)' },
     usage: { cpu: 12, ram: 34, disk: 18 }, // simulated percentages
   },
   madar: {
@@ -33,26 +34,188 @@ const COMPANIES = {
     siteTitle: 'المدار التقنية',
     siteText: 'صفحة وهمية لاختبار فكرة الاستضافة متعددة الحسابات.',
     accent: '#5ec4b6',
-    service: { type: 'موقع ثابت', status: 'يعمل', region: 'محلي (هذا الجهاز)' },
     usage: { cpu: 7, ram: 22, disk: 9 },
   },
 };
 
+// Service kinds the simulated pipeline can provision. All local, none real.
+const SERVICE_KINDS = {
+  site: { label: 'موقع ثابت', link: (cid) => `/sites/${cid}/`, note: 'ملفات HTML على هذا الجهاز' },
+  db: { label: 'قاعدة بيانات', link: (cid) => `/services/${cid}/db`, note: 'ملف JSON محلي — محاكاة' },
+  cache: { label: 'ذاكرة مؤقتة وتنسيق', link: (cid) => `/services/${cid}/cache`, note: 'داخل العملية — تُصفَّر عند إعادة التشغيل' },
+};
+const PIPELINE_KINDS = ['db', 'cache'];
+const STAGES = ['التحقق', 'تخصيص الموارد', 'التوفير', 'التسجيل', 'الفحص'];
+
 const backupsDir = (cid) => path.join(DATA, 'backups', cid);
 const siteFile = (cid) => path.join(DATA, 'sites', cid, 'index.html');
+const dbFile = (cid) => path.join(DATA, 'db', cid, 'db.json');
+const registryFile = () => path.join(DATA, 'registry.json');
 
-async function ensureSeed() {
-  for (const c of Object.values(COMPANIES)) {
-    await fs.mkdir(path.dirname(siteFile(c.id)), { recursive: true });
-    await fs.mkdir(backupsDir(c.id), { recursive: true });
-    try {
-      await fs.access(siteFile(c.id));
-    } catch {
-      await fs.writeFile(siteFile(c.id), renderHostedSite(c), 'utf8');
-    }
+// ---------------------------------------------------------------- registry
+// The registry records which simulated services exist per account and the
+// pipeline runs that created them. It is local runtime state (gitignored).
+async function readRegistry() {
+  try {
+    return JSON.parse(await fs.readFile(registryFile(), 'utf8'));
+  } catch {
+    return { accounts: {}, pipelines: [] };
   }
 }
+async function writeRegistry(reg) {
+  await fs.mkdir(DATA, { recursive: true });
+  await fs.writeFile(registryFile(), JSON.stringify(reg, null, 2), 'utf8');
+}
+async function getServices(cid) {
+  const reg = await readRegistry();
+  return reg.accounts[cid]?.services ?? {};
+}
 
+// ------------------------------------------------------------ mini database
+// A tiny file-backed JSON document store per account. Stands in for a real
+// database service so the panel flow can be tested without any provisioning.
+async function dbRead(cid) {
+  try {
+    return JSON.parse(await fs.readFile(dbFile(cid), 'utf8'));
+  } catch {
+    return { collections: {} };
+  }
+}
+async function dbWrite(cid, data) {
+  await fs.mkdir(path.dirname(dbFile(cid)), { recursive: true });
+  await fs.writeFile(dbFile(cid), JSON.stringify(data, null, 2), 'utf8');
+}
+async function dbAddDoc(cid, collection, doc) {
+  const data = await dbRead(cid);
+  data.collections[collection] ??= [];
+  const stored = { id: `${collection}-${data.collections[collection].length + 1}`, ...doc };
+  data.collections[collection].push(stored);
+  await dbWrite(cid, data);
+  return stored;
+}
+
+// ---------------------------------------------------------------- mini cache
+// An in-process TTL cache plus a per-account mutex used as a coordination
+// primitive. Volatile by design: everything vanishes on restart.
+const caches = new Map(); // cid -> Map(key -> { value, expiresAt })
+const locks = new Map(); // cid -> Promise chain (mutex)
+const counters = new Map(); // cid -> Map(name -> n)
+function cacheNs(cid) {
+  if (!caches.has(cid)) caches.set(cid, new Map());
+  return caches.get(cid);
+}
+function cacheSet(cid, key, value, ttlMs = 60000) {
+  cacheNs(cid).set(key, { value, expiresAt: Date.now() + ttlMs });
+  return { key, ttl_ms: ttlMs };
+}
+function cacheGet(cid, key) {
+  const ns = cacheNs(cid);
+  const hit = ns.get(key);
+  if (!hit) return { hit: false };
+  if (hit.expiresAt < Date.now()) {
+    ns.delete(key);
+    return { hit: false, expired: true };
+  }
+  return { hit: true, value: hit.value };
+}
+// Coordination demo: increment a named counter inside a per-account mutex.
+function withLock(cid, fn) {
+  const prev = locks.get(cid) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  locks.set(cid, next.catch(() => {}));
+  return next;
+}
+async function cacheBump(cid, name) {
+  return withLock(cid, () => {
+    if (!counters.has(cid)) counters.set(cid, new Map());
+    const m = counters.get(cid);
+    const n = (m.get(name) ?? 0) + 1;
+    m.set(name, n);
+    return { name, value: n };
+  });
+}
+
+// ------------------------------------------------------------------ pipeline
+// Simulated provisioning: validate -> allocate -> provision -> register ->
+// verify. Produces local artifacts only; no external calls anywhere.
+async function runPipeline(cid, kind) {
+  const run = {
+    id: `run-${Date.now()}`,
+    account: cid,
+    kind,
+    started_at: new Date().toISOString(),
+    stages: [],
+    status: 'ناجح',
+  };
+  const stage = async (name, fn) => {
+    const s = { name, ok: false, at: new Date().toISOString() };
+    try {
+      s.detail = await fn();
+      s.ok = true;
+    } catch (e) {
+      s.detail = e.message;
+      run.stages.push(s);
+      run.status = 'فشل';
+      run.error = e.message;
+      run.httpStatus = e.status ?? 500;
+      throw run;
+    }
+    run.stages.push(s);
+  };
+
+  await stage('التحقق', () => {
+    if (!COMPANIES[cid]) { const e = new Error('حساب غير معروف'); e.status = 404; throw e; }
+    if (!PIPELINE_KINDS.includes(kind)) { const e = new Error('نوع خدمة غير مدعوم'); e.status = 400; throw e; }
+    return 'الحساب والنوع صالحان';
+  });
+  await stage('تخصيص الموارد', async () => {
+    const services = await getServices(cid);
+    if (services[kind]) { const e = new Error('الخدمة موجودة مسبقاً'); e.status = 409; throw e; }
+    return `مساحة اسم محاكاة: ${kind}_${cid} (حصص وهمية ضمن الخطة التجريبية)`;
+  });
+  await stage('التوفير', async () => {
+    if (kind === 'db') {
+      await dbWrite(cid, { collections: {} });
+      await dbAddDoc(cid, 'ملاحظات', { نص: 'سجل تجريبي أنشأه خط الأنابيب' });
+      return 'أنشئ ملف قاعدة البيانات المحلي مع سجل تجريبي';
+    }
+    cacheNs(cid); // create the in-memory namespace
+    return 'أنشئت مساحة الذاكرة المؤقتة داخل العملية';
+  });
+  let record;
+  await stage('التسجيل', async () => {
+    const reg = await readRegistry();
+    reg.accounts[cid] ??= { services: {} };
+    record = { kind, status: 'يعمل', created_at: new Date().toISOString(), note: SERVICE_KINDS[kind].note };
+    reg.accounts[cid].services[kind] = record;
+    reg.pipelines.unshift(run);
+    reg.pipelines = reg.pipelines.slice(0, 20);
+    await writeRegistry(reg);
+    return 'سُجّلت الخدمة في سجل اللوحة المحلي';
+  });
+  await stage('الفحص', async () => {
+    if (kind === 'db') {
+      const doc = await dbAddDoc(cid, '__health__', { ok: true });
+      const data = await dbRead(cid);
+      const found = data.collections.__health__.find((d) => d.id === doc.id);
+      if (!found?.ok) throw new Error('فشل فحص قراءة قاعدة البيانات');
+      return 'قراءة وكتابة قاعدة البيانات سليمتان';
+    }
+    cacheSet(cid, '__health__', 'ok', 5000);
+    const got = cacheGet(cid, '__health__');
+    if (!got.hit || got.value !== 'ok') throw new Error('فشل فحص الذاكرة المؤقتة');
+    return 'ضبط وقراءة الذاكرة المؤقتة سليمان';
+  });
+
+  run.finished_at = new Date().toISOString();
+  // Persist the finished run (with the verify stage) back into the registry.
+  const reg = await readRegistry();
+  const i = reg.pipelines.findIndex((p) => p.id === run.id);
+  if (i >= 0) { reg.pipelines[i] = run; await writeRegistry(reg); }
+  return run;
+}
+
+// -------------------------------------------------------------------- backups
 async function listBackups(cid) {
   const dir = backupsDir(cid);
   let names = [];
@@ -88,6 +251,26 @@ async function createBackup(cid) {
   return meta;
 }
 
+async function ensureSeed() {
+  const reg = await readRegistry();
+  for (const c of Object.values(COMPANIES)) {
+    await fs.mkdir(path.dirname(siteFile(c.id)), { recursive: true });
+    await fs.mkdir(backupsDir(c.id), { recursive: true });
+    try {
+      await fs.access(siteFile(c.id));
+    } catch {
+      await fs.writeFile(siteFile(c.id), renderHostedSite(c), 'utf8');
+    }
+    // Every account starts with its static site service registered.
+    reg.accounts[c.id] ??= { services: {} };
+    reg.accounts[c.id].services.site ??= {
+      kind: 'site', status: 'يعمل', created_at: new Date().toISOString(), note: SERVICE_KINDS.site.note,
+    };
+  }
+  await writeRegistry(reg);
+}
+
+// ------------------------------------------------------------------ rendering
 const esc = (s) => String(s).replace(/[&<>"]/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
 
 function meter(label, pct) {
@@ -97,46 +280,17 @@ function meter(label, pct) {
   </div>`;
 }
 
-function renderHostedSite(c) {
+function pageShell(title, body) {
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(c.siteTitle)}</title>
-<style>
-  body{margin:0;font-family:'Segoe UI',Tahoma,sans-serif;background:#0f1218;color:#eef1f6;min-height:100vh;display:flex;align-items:center;justify-content:center;text-align:center}
-  .card{max-width:560px;padding:48px 32px}
-  h1{font-size:40px;margin:0 0 12px;color:${c.accent}}
-  p{color:#aab3c2;line-height:1.8}
-  .pill{display:inline-block;margin-top:20px;padding:6px 14px;border:1px solid #2a3140;border-radius:999px;font-size:12px;color:#8a93a5}
-</style></head><body><div class="card">
-<h1>${esc(c.siteTitle)}</h1>
-<p>${esc(c.siteText)}</p>
-<span class="pill">مستضاف محلياً عبر مختبر الاستضافة — نسخة تجريبية</span>
-</div></body></html>`;
-}
-
-async function renderDashboard(activeId) {
-  const active = COMPANIES[activeId] ?? COMPANIES.nour;
-  const backups = await listBackups(active.id);
-  const tabs = Object.values(COMPANIES).map((c) =>
-    `<a class="tab ${c.id === active.id ? 'tab-active' : ''}" href="/?account=${c.id}">
-      <span class="dot" style="background:${c.accent}"></span>${esc(c.name)}</a>`).join('');
-  const rows = backups.length
-    ? backups.map((b) => `<tr>
-        <td>${esc(new Date(b.created_at).toLocaleString('ar'))}</td>
-        <td>${b.bytes} بايت</td>
-        <td><span class="badge">${esc(b.kind)}</span></td>
-      </tr>`).join('')
-    : `<tr><td colspan="3" class="empty">لا توجد لقطات بعد — أنشئ أول نسخة تجريبية.</td></tr>`;
-
-  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>مختبر الاستضافة</title>
+<title>${esc(title)}</title>
 <style>
   *{box-sizing:border-box}
   body{margin:0;font-family:'Segoe UI',Tahoma,sans-serif;background:#0b0e13;color:#eef1f6;min-height:100vh}
   .banner{background:#3a2b12;color:#f2c879;text-align:center;padding:9px 16px;font-size:13px;border-bottom:1px solid #54411f}
   header{display:flex;align-items:center;justify-content:space-between;padding:18px 28px;border-bottom:1px solid #1c2230}
   .brand{display:flex;align-items:center;gap:12px;font-size:20px;font-weight:700}
+  .brand a{color:inherit;text-decoration:none;display:flex;align-items:center;gap:12px}
   .logo{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,#4f7cf7,#9a5cf5);display:flex;align-items:center;justify-content:center;font-size:17px}
   .plan{font-size:12px;color:#8a93a5;border:1px solid #262e3f;border-radius:999px;padding:5px 13px}
   .tabs{display:flex;gap:10px;padding:18px 28px 0;flex-wrap:wrap}
@@ -149,39 +303,126 @@ async function renderDashboard(activeId) {
   .sub{color:#8a93a5;font-size:12.5px;margin-bottom:16px}
   .status{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:#7fd99a;background:#12271b;border:1px solid #1d4030;padding:5px 12px;border-radius:999px}
   .status::before{content:'';width:8px;height:8px;border-radius:50%;background:#3fce7a}
-  .kv{display:flex;justify-content:space-between;font-size:13.5px;padding:9px 0;border-bottom:1px dashed #222b3c;color:#c6cdda}
+  .kv{display:flex;justify-content:space-between;font-size:13.5px;padding:9px 0;border-bottom:1px dashed #222b3c;color:#c6cdda;gap:10px}
   .kv:last-child{border-bottom:none}
-  .kv span:first-child{color:#8a93a5}
-  .link-btn{display:inline-block;margin-top:14px;background:#4f7cf7;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-size:14px}
+  .kv span:first-child{color:#8a93a5;flex-shrink:0}
+  .link-btn{display:inline-block;background:#4f7cf7;color:#fff;text-decoration:none;padding:8px 14px;border-radius:10px;font-size:13px}
   .meter{margin-bottom:12px}
   .meter-head{display:flex;justify-content:space-between;font-size:12.5px;color:#aab3c2;margin-bottom:6px}
   .meter-bar{height:8px;background:#1b2231;border-radius:99px;overflow:hidden}
   .meter-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#4f7cf7,#9a5cf5)}
   table{width:100%;border-collapse:collapse;font-size:13px}
   th{color:#8a93a5;font-weight:600;text-align:right;padding:8px 6px;border-bottom:1px solid #222b3c;font-size:12px}
-  td{padding:9px 6px;border-bottom:1px solid #1a2130;color:#d5dae5}
-  .badge{background:#18203a;color:#9db4f5;border:1px solid #2a3a66;border-radius:999px;padding:3px 10px;font-size:11.5px}
+  td{padding:9px 6px;border-bottom:1px solid #1a2130;color:#d5dae5;vertical-align:middle}
+  .badge{background:#18203a;color:#9db4f5;border:1px solid #2a3a66;border-radius:999px;padding:3px 10px;font-size:11.5px;white-space:nowrap}
+  .badge-ok{color:#7fd99a;background:#12271b;border-color:#1d4030}
   .empty{color:#8a93a5;text-align:center;padding:18px}
   .btn{background:#1f9d63;color:#fff;border:none;padding:10px 18px;border-radius:10px;font-size:14px;cursor:pointer;font-family:inherit}
+  .btn-alt{background:#4f7cf7}
+  .btn[disabled]{opacity:.4;cursor:default}
   .row-between{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
   .note{margin-top:12px;font-size:12px;color:#6d7688;line-height:1.7}
+  .stages{list-style:none;margin:14px 0 0;padding:0}
+  .stages li{display:flex;gap:9px;align-items:flex-start;font-size:13px;padding:6px 0;color:#c6cdda}
+  .stages .mark{flex-shrink:0;width:18px;height:18px;border-radius:50%;background:#12271b;color:#7fd99a;display:flex;align-items:center;justify-content:center;font-size:11px;border:1px solid #1d4030}
+  .stages .detail{color:#6d7688;font-size:12px}
+  code{background:#1b2231;border-radius:6px;padding:1px 7px;font-size:12px;color:#9db4f5;direction:ltr;display:inline-block}
+  pre{background:#0e1219;border:1px solid #1f2635;border-radius:12px;padding:14px;font-size:12.5px;color:#c6cdda;overflow:auto;direction:ltr;text-align:left}
   @media (max-width:640px){header,main,.tabs{padding-right:16px;padding-left:16px}}
 </style></head><body>
-<div class="banner">نموذج محلي تجريبي — الشركات والحسابات وهمية، ولا يوجد توفير خوادم حقيقي ولا نسخ احتياطي خارج هذا الجهاز.</div>
-<header>
-  <div class="brand"><div class="logo">⬡</div>مختبر الاستضافة</div>
-  <span class="plan">${esc(active.plan)} · ${esc(active.tag)}</span>
-</header>
-<nav class="tabs">${tabs}</nav>
+<div class="banner">نموذج محلي تجريبي — الشركات والخدمات وهمية، وخط الأنابيب محاكاة على هذا الجهاز فقط: لا توفير خوادم حقيقي ولا بيانات حقيقية.</div>
+${body}
+</body></html>`;
+}
+
+function headerHtml() {
+  return `<header>
+  <div class="brand"><a href="/"><div class="logo">⬡</div>مختبر الاستضافة</a></div>
+  <span class="plan">خطة تجريبية — محلي</span>
+</header>`;
+}
+
+function tabsHtml(activeId) {
+  return `<div class="tabs">${Object.values(COMPANIES).map((c) =>
+    `<a class="tab ${c.id === activeId ? 'tab-active' : ''}" href="/?account=${c.id}">
+      <span class="dot" style="background:${c.accent}"></span>${esc(c.name)}</a>`).join('')}</div>`;
+}
+
+function renderHostedSite(c) {
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(c.siteTitle)}</title>
+<style>
+  body{margin:0;font-family:'Segoe UI',Tahoma,sans-serif;background:#0f1218;color:#eef1f6;min-height:100vh;display:flex;align-items:center;justify-content:center;text-align:center}
+  .card{max-width:560px;padding:48px 32px}
+  h1{font-size:42px;margin:0 0 16px}
+  p{color:#aab3c2;line-height:1.8}
+  .pill{display:inline-block;margin-top:18px;font-size:12.5px;color:#8a93a5;border:1px solid #262e3f;border-radius:999px;padding:6px 14px}
+</style></head><body><div class="card">
+<h1>${esc(c.siteTitle)}</h1>
+<p>${esc(c.siteText)}</p>
+<span class="pill">مستضاف محلياً عبر مختبر الاستضافة — نسخة تجريبية</span>
+</div></body></html>`;
+}
+
+async function renderDashboard(activeId) {
+  const active = COMPANIES[activeId] ?? COMPANIES.nour;
+  const backups = await listBackups(active.id);
+  const services = await getServices(active.id);
+  const reg = await readRegistry();
+  const lastRun = reg.pipelines.find((p) => p.account === active.id);
+
+  const serviceRows = Object.values(services).map((s) => {
+    const kind = SERVICE_KINDS[s.kind];
+    return `<tr>
+      <td><span class="badge">${esc(kind.label)}</span></td>
+      <td><span class="badge badge-ok">${esc(s.status)}</span></td>
+      <td><a class="link-btn" href="${kind.link(active.id)}" target="_blank" rel="noopener">فتح الرابط ↗</a></td>
+      <td class="sub" style="margin:0">${esc(s.note)}</td>
+    </tr>`;
+  }).join('');
+
+  const stageList = lastRun
+    ? `<div class="sub" style="margin:14px 0 0">آخر تشغيل: ${esc(SERVICE_KINDS[lastRun.kind].label)} — ${esc(lastRun.status)}</div>
+       <ul class="stages">${lastRun.stages.map((s) =>
+         `<li><span class="mark">${s.ok ? '✓' : '✗'}</span><span>${esc(s.name)}<br><span class="detail">${esc(s.detail ?? '')}</span></span></li>`).join('')}</ul>`
+    : `<div class="empty">لم يُشغَّل خط الأنابيب بعد لهذا الحساب.</div>`;
+
+  const backupRows = backups.length
+    ? backups.map((b) => `<tr>
+        <td>${esc(new Date(b.created_at).toLocaleString('ar'))}</td>
+        <td>${b.bytes} بايت</td>
+        <td><span class="badge">${esc(b.kind)}</span></td>
+      </tr>`).join('')
+    : `<tr><td colspan="3" class="empty">لا توجد لقطات بعد — أنشئ أول نسخة تجريبية.</td></tr>`;
+
+  const body = `${headerHtml()}
+${tabsHtml(active.id)}
 <main>
   <section class="card">
-    <div class="row-between"><h2>الخدمة والموقع</h2><span class="status">${esc(active.service.status)}</span></div>
-    <div class="sub">خدمة واحدة لكل حساب، مثل خطط الاستضافة المشتركة</div>
-    <div class="kv"><span>الحساب</span><span>${esc(active.name)}</span></div>
-    <div class="kv"><span>نوع الخدمة</span><span>${esc(active.service.type)}</span></div>
-    <div class="kv"><span>المنطقة</span><span>${esc(active.service.region)}</span></div>
-    <a class="link-btn" href="/sites/${active.id}/" target="_blank" rel="noopener">فتح رابط الموقع ↗</a>
-    <div class="note">الرابط محلي (127.0.0.1) ويعمل فقط على هذا الجهاز. النشر الفعلي على مزوّد استضافة خطوة لاحقة لم تُنفَّذ.</div>
+    <div class="row-between">
+      <div><h2>خدمات الحساب</h2><div class="sub">${esc(active.name)} — ${esc(active.tag)}</div></div>
+      <span class="status">يعمل</span>
+    </div>
+    <table>
+      <thead><tr><th>الخدمة</th><th>الحالة</th><th>الرابط</th><th>ملاحظة</th></tr></thead>
+      <tbody>${serviceRows}</tbody>
+    </table>
+    <div class="note">كل الروابط محلية (127.0.0.1) وتعمل فقط على هذا الجهاز. النشر الفعلي على مزوّد استضافة خطوة لاحقة لم تُنفَّذ.</div>
+  </section>
+
+  <section class="card">
+    <h2>خط أنابيب التوفير</h2>
+    <div class="sub">محاكاة محلية: تحقق ← تخصيص ← توفير ← تسجيل ← فحص</div>
+    <div class="row-between">
+      <form method="post" action="/pipeline/run?account=${active.id}&amp;kind=db">
+        <button class="btn btn-alt" type="submit" ${services.db ? 'disabled' : ''}>إنشاء قاعدة بيانات</button>
+      </form>
+      <form method="post" action="/pipeline/run?account=${active.id}&amp;kind=cache">
+        <button class="btn btn-alt" type="submit" ${services.cache ? 'disabled' : ''}>إنشاء ذاكرة مؤقتة</button>
+      </form>
+    </div>
+    ${stageList}
   </section>
 
   <section class="card">
@@ -200,12 +441,110 @@ async function renderDashboard(activeId) {
     </div>
     <table>
       <thead><tr><th>الوقت</th><th>الحجم</th><th>النوع</th></tr></thead>
-      <tbody>${rows}</tbody>
+      <tbody>${backupRows}</tbody>
     </table>
   </section>
-</main>
-</body></html>`;
+</main>`;
+  return pageShell('مختبر الاستضافة', body);
 }
+
+async function renderDbPage(cid) {
+  const c = COMPANIES[cid];
+  const data = await dbRead(cid);
+  const collections = Object.entries(data.collections);
+  const rows = collections.length
+    ? collections.map(([name, docs]) => `<tr>
+        <td><code>${esc(name)}</code></td>
+        <td>${docs.length} سجل</td>
+        <td><code>${esc(JSON.stringify(docs[docs.length - 1] ?? {}))}</code></td>
+      </tr>`).join('')
+    : `<tr><td colspan="3" class="empty">لا توجد مجموعات بعد.</td></tr>`;
+  const body = `${headerHtml()}
+${tabsHtml(cid)}
+<main>
+  <section class="card">
+    <div class="row-between">
+      <div><h2>قاعدة بيانات ${esc(c.name)}</h2><div class="sub">ملف JSON محلي على هذا الجهاز — محاكاة لخدمة قاعدة بيانات</div></div>
+      <span class="status">يعمل</span>
+    </div>
+    <table>
+      <thead><tr><th>المجموعة</th><th>العدد</th><th>آخر سجل</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div class="note">واجهة برمجية محلية للتجربة: <code>GET /services/${cid}/db/api/&lt;مجموعة&gt;</code> و <code>POST /services/${cid}/db/api/&lt;مجموعة&gt;</code>. لا توجد قاعدة بيانات حقيقية ولا اتصال خارجي.</div>
+  </section>
+</main>`;
+  return pageShell(`قاعدة بيانات — ${c.name}`, body);
+}
+
+async function renderCachePage(cid) {
+  const c = COMPANIES[cid];
+  const ns = cacheNs(cid);
+  const entries = [...ns.entries()].filter(([, v]) => v.expiresAt >= Date.now());
+  const rows = entries.length
+    ? entries.map(([k, v]) => `<tr>
+        <td><code>${esc(k)}</code></td>
+        <td><code>${esc(JSON.stringify(v.value))}</code></td>
+        <td>${Math.max(0, Math.round((v.expiresAt - Date.now()) / 1000))} ث</td>
+      </tr>`).join('')
+    : `<tr><td colspan="3" class="empty">لا توجد مفاتيح بعد — جرّب الواجهة البرمجية أدناه.</td></tr>`;
+  const counterRows = counters.get(cid)
+    ? [...counters.get(cid).entries()].map(([n, v]) => `<tr><td><code>${esc(n)}</code></td><td>${v}</td></tr>`).join('')
+    : `<tr><td colspan="2" class="empty">لا عدّادات بعد.</td></tr>`;
+  const body = `${headerHtml()}
+${tabsHtml(cid)}
+<main>
+  <section class="card">
+    <div class="row-between">
+      <div><h2>الذاكرة المؤقتة — ${esc(c.name)}</h2><div class="sub">داخل العملية على هذا الجهاز، تُصفَّر عند إعادة التشغيل — محاكاة</div></div>
+      <span class="status">يعمل</span>
+    </div>
+    <table>
+      <thead><tr><th>المفتاح</th><th>القيمة</th><th>تنتهي بعد</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div class="note">واجهة برمجية محلية: <code>POST /services/${cid}/cache/api/set</code> و <code>GET /services/${cid}/cache/api/get/&lt;مفتاح&gt;</code>.</div>
+  </section>
+  <section class="card">
+    <h2>التنسيق (عدّادات بقفل)</h2>
+    <div class="sub">كل زيادة تتم داخل قفل خاص بالحساب — محاكاة للتنسيق بين الخدمات</div>
+    <form method="post" action="/services/${cid}/cache/api/counter/طلبات"><button class="btn btn-alt" type="submit">زيادة عدّاد «طلبات»</button></form>
+    <table style="margin-top:14px">
+      <thead><tr><th>العدّاد</th><th>القيمة</th></tr></thead>
+      <tbody>${counterRows}</tbody>
+    </table>
+  </section>
+</main>`;
+  return pageShell(`ذاكرة مؤقتة — ${c.name}`, body);
+}
+
+// --------------------------------------------------------------------- http
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) { reject(new Error('جسم الطلب كبير')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+const json = (res, status, obj) => {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(obj));
+};
+const html = (res, status, text) => {
+  res.writeHead(status, { 'content-type': 'text/html; charset=utf-8' });
+  res.end(text);
+};
+const plain = (res, status, text) => {
+  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end(text);
+};
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -213,38 +552,95 @@ const server = http.createServer(async (req, res) => {
     const account = url.searchParams.get('account') || 'nour';
 
     if (url.pathname === '/' && req.method === 'GET') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(await renderDashboard(account));
+      html(res, 200, await renderDashboard(account));
       return;
     }
     if (url.pathname === '/backup' && req.method === 'POST') {
-      if (!COMPANIES[account]) {
-        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-        res.end('حساب غير معروف');
-        return;
-      }
+      if (!COMPANIES[account]) return plain(res, 404, 'حساب غير معروف');
       await createBackup(account);
       res.writeHead(303, { location: `/?account=${account}` });
       res.end();
       return;
     }
+    if (url.pathname === '/pipeline/run' && req.method === 'POST') {
+      const kind = url.searchParams.get('kind') || '';
+      try {
+        await runPipeline(account, kind);
+      } catch (run) {
+        return plain(res, run.httpStatus ?? 500, run.error ?? 'فشل خط الأنابيب');
+      }
+      res.writeHead(303, { location: `/?account=${account}` });
+      res.end();
+      return;
+    }
+
     const siteMatch = url.pathname.match(/^\/sites\/([a-z]+)\/?$/);
     if (siteMatch && req.method === 'GET') {
       const c = COMPANIES[siteMatch[1]];
-      if (!c) {
-        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-        res.end('موقع غير معروف');
-        return;
-      }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(await fs.readFile(siteFile(c.id), 'utf8'));
+      if (!c) return plain(res, 404, 'موقع غير معروف');
+      html(res, 200, await fs.readFile(siteFile(c.id), 'utf8'));
       return;
     }
-    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-    res.end('غير موجود');
+
+    // Simulated database service: HTML viewer + JSON API.
+    const dbMatch = url.pathname.match(/^\/services\/([a-z]+)\/db(?:\/api\/([^/]+))?\/?$/);
+    if (dbMatch) {
+      const [, cid, rawCollection] = dbMatch;
+      const collection = rawCollection ? decodeURIComponent(rawCollection) : undefined;
+      if (!COMPANIES[cid]) return plain(res, 404, 'حساب غير معروف');
+      const services = await getServices(cid);
+      if (!services.db) return plain(res, 404, 'خدمة قاعدة البيانات غير موجودة — شغّل خط الأنابيب أولاً');
+      if (!collection && req.method === 'GET') return html(res, 200, await renderDbPage(cid));
+      if (collection && req.method === 'GET') {
+        const data = await dbRead(cid);
+        return json(res, 200, { collection, docs: data.collections[collection] ?? [] });
+      }
+      if (collection && req.method === 'POST') {
+        let doc = {};
+        const raw = await readBody(req);
+        if (raw) {
+          try { doc = JSON.parse(raw); } catch { return json(res, 400, { error: 'JSON غير صالح' }); }
+        }
+        if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return json(res, 400, { error: 'السجل يجب أن يكون كائناً' });
+        return json(res, 201, await dbAddDoc(cid, collection, doc));
+      }
+      return plain(res, 405, 'طريقة غير مدعومة');
+    }
+
+    // Simulated cache/coordination service: HTML viewer + JSON API.
+    const cacheMatch = url.pathname.match(/^\/services\/([a-z]+)\/cache(?:\/api\/(set|get|counter)(?:\/([^/]+))?)?\/?$/);
+    if (cacheMatch) {
+      const [, cid, op, rawKey] = cacheMatch;
+      const key = rawKey ? decodeURIComponent(rawKey) : undefined;
+      if (!COMPANIES[cid]) return plain(res, 404, 'حساب غير معروف');
+      const services = await getServices(cid);
+      if (!services.cache) return plain(res, 404, 'خدمة الذاكرة المؤقتة غير موجودة — شغّل خط الأنابيب أولاً');
+      if (!op && req.method === 'GET') return html(res, 200, await renderCachePage(cid));
+      if (op === 'set' && req.method === 'POST') {
+        let body = {};
+        const raw = await readBody(req);
+        if (raw) {
+          try { body = JSON.parse(raw); } catch { return json(res, 400, { error: 'JSON غير صالح' }); }
+        }
+        if (typeof body.key !== 'string' || !body.key) return json(res, 400, { error: 'المفتاح مطلوب' });
+        return json(res, 200, cacheSet(cid, body.key, body.value ?? null, Number(body.ttl_ms) || 60000));
+      }
+      if (op === 'get' && key && req.method === 'GET') return json(res, 200, cacheGet(cid, key));
+      if (op === 'counter' && key && req.method === 'POST') {
+        // Form posts (from the viewer button) go back to the viewer; API clients get JSON.
+        const result = await cacheBump(cid, key);
+        const accept = req.headers.accept ?? '';
+        if (accept.includes('application/json')) return json(res, 200, result);
+        res.writeHead(303, { location: `/services/${cid}/cache` });
+        res.end();
+        return;
+      }
+      return plain(res, 405, 'طريقة غير مدعومة');
+    }
+
+    plain(res, 404, 'غير موجود');
   } catch (err) {
-    res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
-    res.end('خطأ داخلي');
+    plain(res, 500, 'خطأ داخلي');
   }
 });
 

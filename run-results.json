@@ -1,9 +1,10 @@
 {
   "node": "v22.24.0",
   "processes": 1,
-  "fixtureSites": 1,
-  "checks": "home, uncached CSS, cached CSS, outdated validator, unknown page, unsupported method",
-  "fullCssBodyBytes": 2153,
-  "revalidatedCssBodyBytes": 0,
-  "note": "No performance or server capacity inferred. The 304 still sends headers and makes a local HTTP round trip."
+  "accounts": ["nour", "madar"],
+  "serviceKinds": ["site", "db", "cache"],
+  "checks": "dashboard banner, hosted site link, backup snapshot, initial site-only services, db pipeline, db API round-trip, cache pipeline, cache set/get + lock counter, per-account isolation, pipeline conflict on re-run, unknown kind/account rejection, unknown account/site rejection",
+  "passed": 12,
+  "failed": 0,
+  "note": "All local and synthetic: no external provisioning, no hosting accounts, no real data. Pipeline stages are simulated; db is a local JSON file, cache is in-process and volatile."
 }
