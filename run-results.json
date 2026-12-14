@@ -13,6 +13,7 @@
   "storesPerAccount": 4,
   "checks": [
     "dashboard loads with demo banner",
+    "empty lab reports no configured targets, not false health",
     "provider placeholders are visible and disconnected",
     "read-only infrastructure mirrors five disconnected dashboard slots with no fabricated account or expiry",
     "five simulated infrastructure accounts include site RAM and DB expiry alerts",
@@ -53,9 +54,12 @@
     "read replica lags and converges after a primary write without crossing tenants",
     "simulated capacity changes tenant cache ceiling and concurrency without changing another tenant",
     "tenant configuration rejects a shared repo and invalid branch",
+    "controller reads all five local slots and dashboard shows last verified sweep",
+    "controller resumes the same sweep after a forced process kill, isolating a failing shard",
+    "controller discards interrupted sweep if site origin changes and rechecks the repaired shard",
     "two Git data branches keep latest complete compressed checkpoints separate; clean host recovers when old host is offline"
   ],
-  "passed": 42,
+  "passed": 46,
   "failed": 0,
   "note": "All local and synthetic: no external provisioning, no provider accounts, no real data. Pipeline stages are simulated; stores are local JSON files, cache is in-process and volatile; data-path numbers are local measurements on this machine only."
 }

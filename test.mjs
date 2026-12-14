@@ -10,8 +10,8 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = await fs.mkdtemp(path.join(os.tmpdir(), 'hosting-lab-tests-'));
 const PORT = 7391;
 const base = `http://127.0.0.1:${PORT}`;
-const start = (dir=DATA, port=PORT) => spawn(process.execPath, ['server.mjs'], {
-  cwd: ROOT, env: { ...process.env, PORT: String(port), LAB_DATA_DIR: dir, LAB_TEST_FIXTURES: '1' },
+const start = (dir=DATA, port=PORT, env={}) => spawn(process.execPath, ['server.mjs'], {
+  cwd: ROOT, env: { ...process.env, PORT: String(port), LAB_DATA_DIR: dir, LAB_TEST_FIXTURES: '1', ...env },
   stdio: ['ignore', 'pipe', 'inherit'],
 });
 const ready = async (proc) => {
@@ -65,6 +65,15 @@ try {
     expect(r.status === 200, `status ${r.status}`);
     expect(t.includes('نموذج محلي تجريبي'), 'missing local-demo banner');
     expect(t.includes('لا توجد شركات مستضافة بعد') && !t.includes('شركة النور للتجارة') && !t.includes('شركة المدار التقنية'), 'dashboard is not empty');
+  });
+
+  await check('empty lab reports no configured targets, not false health', async () => {
+    let status;
+    for (let i = 0; i < 40 && !status?.last_completed; i++) {
+      status = await fetch(`${base}/controller/status`).then(r => r.json());
+      if (!status.last_completed) await wait(25);
+    }
+    expect(status.last_completed?.results.length === 5 && status.last_completed.results.every(r => r.health === 'not_configured' && r.checked === 0), 'empty slots cannot report OK');
   });
 
   await check('provider placeholders are visible and disconnected', async () => {
@@ -545,6 +554,67 @@ try {
     expect((await request('/tenants/add',{id:'third',name:'تجربة',repo:'DEMO-LAB/NOUR'})).status===409,'accepted repo assigned to another company');
     expect((await request('/tenants/add',{id:'third',name:'تجربة',repo:'demo-lab/third',branch:'main'})).status===400,'accepted source branch for checkpoint storage');
   });
+  const controllerStatus = async () => (await fetch(`${base}/controller/status`)).json();
+  const waitForController = async (predicate) => {
+    for (let i = 0; i < 200; i++) {
+      const status = await controllerStatus();
+      if (predicate(status)) return status;
+      await wait(25);
+    }
+    throw new Error('controller did not reach expected state');
+  };
+  const stop = async () => { const stopped = once(child, 'exit'); child.kill('SIGKILL'); await stopped; };
+  const slowMonitor = { LAB_TEST_MONITOR_STEP_MS: '300', LAB_TEST_MONITOR_INTERVAL_MS: '100' };
+  await check('controller reads all five local slots and dashboard shows last verified sweep', async () => {
+    const previous = (await controllerStatus()).completed_count;
+    await stop();
+    child = start(); await ready(child);
+    const status = await waitForController(s => s.completed_count > previous && s.last_completed?.results.every(r => r.health === 'ok' && r.checked === 2));
+    expect(JSON.stringify(status.last_completed.results.map(r => r.slot)) === JSON.stringify(['site-host', ...stores]), 'missing slot');
+    expect(!/sim:\/\/|fixture_binding|"topology"|nour|madar/.test(JSON.stringify(status)), 'controller exposes internal topology or tenant info');
+    expect((await request('/controller/status')).status === 405, 'controller status is writable');
+    for (const path of ['/', '/infrastructure']) {
+      const page = await fetch(`${base}${path}`).then(r => r.text());
+      expect(page.includes('مراقب الخدمات المحلي') && page.includes('آخر جولة محفوظة') && page.includes('سليم محلياً'), 'dashboard not showing completed sweep');
+    }
+  });
+  await check('controller resumes the same sweep after a forced process kill, isolating a failing shard', async () => {
+    await stop();
+    const provider = await readProvider();
+    const shard = dbFile('madar', 'store-4', provider.slots['store-4'].generation);
+    const original = await fs.readFile(shard);
+    await fs.writeFile(shard, '{broken-json');
+    try {
+      child = start(DATA, PORT, slowMonitor); await ready(child);
+      const during = await waitForController(s => s.current_scan?.results.length === 2);
+      expect(during.last_completed.results.every(r => r.health === 'ok'), 'previous completed sweep was lost');
+      expect(during.current_scan.results[1].generation === provider.slots['store-1'].generation, 'controller looked at inactive generation');
+      await stop();
+      child = start(DATA, PORT, slowMonitor); await ready(child);
+      const resumed = await waitForController(s => s.completed_count > during.completed_count);
+      expect(resumed.resumed_from === 2 && resumed.completed_count === during.completed_count + 1, 'sweep count/cursor did not resume');
+      expect(resumed.last_completed.started_at === during.current_scan.started_at, 'scan restarted from scratch');
+      expect(JSON.stringify(resumed.last_completed.results.slice(0,2)) === JSON.stringify(during.current_scan.results), 'first two probes were not preserved');
+      expect(resumed.last_completed.results.slice(0,4).every(r => r.health === 'ok'), 'failure escaped affected slot');
+      const failed = resumed.last_completed.results[4];
+      expect(failed.slot === 'store-4' && failed.health === 'degraded' && failed.checked === 2 && failed.failed === 1, 'corrupt shard was not found');
+      expect(JSON.stringify(await readProvider()) === JSON.stringify(provider), 'controller modified a binding');
+    } finally { await fs.writeFile(shard, original); }
+  });
+  await check('controller discards interrupted sweep if site origin changes and rechecks the repaired shard', async () => {
+    const during = await waitForController(s => s.current_scan?.results.length === 1);
+    await stop();
+    const provider = await readProvider();
+    const prev = provider.site_origins.nour;
+    provider.site_origins.nour = provider.site_origins.madar;
+    expect(prev !== provider.site_origins.nour, 'test did not change topology');
+    await fs.writeFile(path.join(DATA,'provider.json'), JSON.stringify(provider));
+    child = start(DATA, PORT, slowMonitor); await ready(child);
+    const next = await waitForController(s => s.completed_count > during.completed_count);
+    expect(next.resumed_from === null && next.last_completed.started_at !== during.current_scan.started_at, 'stale topology was resumed');
+    expect(next.last_completed.results.every(r => r.health === 'ok'), 'repaired shard not rechecked');
+  });
+
   await check('two Git data branches keep latest complete compressed checkpoints separate; clean host recovers when old host is offline', async () => {
     const git = (cwd, args, input) => {
       const run=spawnSync('git',args,{cwd,input, env:{...process.env,GIT_AUTHOR_NAME:'Lab Test',GIT_AUTHOR_EMAIL:'lab@example.invalid',GIT_COMMITTER_NAME:'Lab Test',GIT_COMMITTER_EMAIL:'lab@example.invalid'}});

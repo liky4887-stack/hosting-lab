@@ -7,10 +7,11 @@
 import http from 'node:http';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { createController } from './controller.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.resolve(process.env.LAB_DATA_DIR || path.join(ROOT, 'data'));
@@ -827,6 +828,55 @@ const SOURCE_LABELS = { cache: 'الذاكرة المؤقتة', db: 'قاعدة 
 
 // This is the disconnected live-account view, not the separate simulated meters.
 const infrastructureSlots = [ ['site-host', 'استضافة الموقع'], ...PROVIDER_SLOTS.map(s => [s.store,s.label]) ];
+// Snapshot which real local files ought to be checked. The topology key
+// protects a resumed scan from reusing results for a replaced local target.
+async function monitorScope() {
+  const [p, reg] = await Promise.all([readProvider(), readRegistry()]);
+  const tenants = Object.entries(reg.accounts).filter(([cid, a]) => safeTenant(cid) && a.profile?.id === cid)
+    .sort(([a], [b]) => a.localeCompare(b));
+  const sites = tenants.filter(([, a]) => a.services.site).map(([cid]) => [cid, currentOriginIndex(p, cid)]);
+  const databases = tenants.filter(([, a]) => a.services.db).map(([cid]) => cid);
+  const generations = Object.fromEntries(DB_STORES.map(slot => [slot, p.slots[slot].generation]));
+  const bindings = [p.site_host, ...DB_STORES.map(slot => p.slots[slot])].map(s => [s.binding?.address, s.replaced_at, s.binding?.updated_at]);
+  const topology = createHash('sha256').update(JSON.stringify([sites, databases, generations, bindings])).digest('hex');
+  return { topology, sites, databases, generations };
+}
+async function monitorProbe(slot, ctx) {
+  const site = slot === 'site-host';
+  const targets = site ? ctx.sites : ctx.databases;
+  let failed = 0;
+  for (const target of targets) {
+    try {
+      if (site) {
+        const shell = await fs.readFile(siteFile(...target), 'utf8');
+        if (!shell.includes('<!--LAB_CONTENT-->')) throw new Error('Invalid local site shell');
+      } else await dbRead(target, slot, ctx.generations[slot]);
+    } catch { failed++; }
+  }
+  return { health: failed ? 'degraded' : targets.length ? 'ok' : 'not_configured',
+    checked: targets.length, failed, generation: site ? null : ctx.generations[slot] };
+}
+const testController = process.env.LAB_TEST_FIXTURES === '1';
+const testMonitorDelay = testController && Number(process.env.LAB_TEST_MONITOR_STEP_MS);
+const controller = createController({ file: path.join(DATA, 'controller.json'), write: atomicJson,
+  slots: infrastructureSlots.map(([slot]) => slot), scope: monitorScope, probe: monitorProbe,
+  intervalMs: testController && Number(process.env.LAB_TEST_MONITOR_INTERVAL_MS) || 5000,
+  afterStep: testMonitorDelay > 0 ? () => new Promise(resolve => setTimeout(resolve, testMonitorDelay)) : undefined,
+});
+function controllerCard() {
+  const { last_completed: last, current_scan: scan, last_matches_topology: matches, scan_error: scanError, storage_error: storageError } = controller.status();
+  const labels = { ok: ['سليم محلياً','badge-ok'], degraded: ['تعذّر الفحص','badge-crit'], not_configured: ['لا توجد خدمة لفحصها','badge-off'] };
+  const rows = infrastructureSlots.map(([slot, label], i) => {
+    const r = last?.results[i];
+    const [status, style] = r ? labels[r.health] : ['بانتظار الفحص','badge-off'];
+    return `<tr><th scope="row">${esc(label)}</th><td><span class="badge ${style}">${status}</span></td><td>${r ? toArNum(r.checked) : '—'}</td></tr>`;
+  }).join('');
+  return `<section class="card full" id="controller-status"><h2>مراقب الخدمات المحلي</h2>
+    <p class="sub">يفحص ملفات المواقع النشطة والمخازن الأربعة في المختبر فقط. لا اتصال بالمزوّد ولا استرجاع تلقائي.</p>
+    <p class="note">${last ? `آخر جولة محفوظة: ${esc(new Date(last.finished_at).toLocaleString('ar'))}` : 'لم تكتمل الجولة الأولى بعد.'}${scan ? ` · تقدم الجولة الحالية: ${toArNum(scan.results.length)} من ٥` : ''}${scanError || storageError ? ' · تعذّر تحديث المراقبة.' : last && !matches ? ' · النتائج من إعداد سابق أو لم تُحدَّث بعد.' : ''}</p>
+    <table><thead><tr><th>الخانة</th><th>حالة آخر جولة</th><th>عدد الفحوصات</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="note">سلامة ملف الموقع لا تعني سلامة محتواه الديناميكي؛ حالة كل مخزن تظهر منفصلة أدناه في نفس الجدول.</p></section>`;
+}
 async function infrastructureStatus() {
   const p = await readProvider();
   return infrastructureSlots.map(([id,label]) => {
@@ -841,7 +891,7 @@ async function infrastructureStatus() {
 async function renderInfrastructure() {
   const provider = await readProvider();
   const rows = infrastructureSlots.map(([id,label]) => `<tr><td>${esc(label)}</td><td><code>${id}</code></td><td>${id === 'site-host' ? 'عنوان الموقع المحلي ← مصدر العرض' : `الموزّع ← جزء واحد لكل سجل · الجيل ${toArNum(provider.slots[id].generation)} · ${provider.slots[id].resumed_from ? 'استُبدل الربط المحاكى' : 'ربط محلي محاكى'}`}</td></tr>`).join('');
-  return pageShell('حالة البنية التحتية', `${headerHtml()}<main>${bindingMapCard(provider)}${providerPlaceholdersCard(await infrastructureStatus(),true)}
+  return pageShell('حالة البنية التحتية', `${headerHtml()}<main>${controllerCard()}${bindingMapCard(provider)}${providerPlaceholdersCard(await infrastructureStatus(),true)}
     <section class="card full"><h2>كيف ترتبط الخانات داخل التطبيق؟</h2>
       <p class="sub">عنوان الموقع ← قارئ التطبيق والموزّع ← أربع حصص بيانات. القارئ يجمع النتائج ويستخدم كاش الشركة. قواعد البيانات لا تتصل ببعضها مباشرة.</p>
       <table><thead><tr><th>الخانة</th><th>معرّف ثابت (غير سرّي)</th><th>الربط في المحاكاة</th></tr></thead><tbody>${rows}</tbody></table>
@@ -932,7 +982,7 @@ async function renderDashboard(activeId) {
   const p = await readProvider();
   const slots = await infrastructureStatus();
   const active = COMPANIES[activeId] ?? Object.values(COMPANIES)[0];
-  if (!active) return pageShell('مختبر الاستضافة', `${headerHtml()}<main class="overview">${providerPlaceholdersCard(slots)}${bindingMapCard(p)}${addCompanyCard()}${alertsCard(p)}</main>`);
+  if (!active) return pageShell('مختبر الاستضافة', `${headerHtml()}<main class="overview">${providerPlaceholdersCard(slots)}${bindingMapCard(p)}${controllerCard()}${addCompanyCard()}${alertsCard(p)}</main>`);
   const backups = await listBackups(active.id);
   const services = await getServices(active.id);
   const reg = await readRegistry();
@@ -987,6 +1037,7 @@ ${tabsHtml(active.id)}
     <div class="actions"><form method="post" action="/scaling/${active.id}/capacity?tier=${capacityFor(active.id).tier==='base'?'boosted':'base'}"><button class="btn btn-alt btn-sm">تبديل السعة المحاكاة</button></form><form method="post" action="/scaling/${active.id}/replica"><button class="btn btn-sm" ${services.db ? '' : 'disabled'}>تشغيل نسخة القراءة</button></form></div></section>
   ${providerPlaceholdersCard(slots)}
   ${bindingMapCard(p)}
+  ${controllerCard()}
   ${addCompanyCard()}
   ${alertsCard(p)}
   ${continuityCard(active, p, services.db)}
@@ -1180,6 +1231,11 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {'content-type':'application/gzip','content-disposition':`attachment; filename=${archive[1]}.json.gz`, 'cache-control':'no-store'});
       return res.end(data);
     }
+    if (url.pathname === '/controller/status') {
+      if (req.method !== 'GET') return plain(res, 405, 'للقراءة فقط');
+      res.setHeader('cache-control', 'no-store');
+      return json(res, 200, controller.status());
+    }
     if (url.pathname === '/infrastructure') {
       if (req.method !== 'GET') return plain(res,405,'صفحة للقراءة فقط');
       const slots = await infrastructureStatus();
@@ -1335,6 +1391,7 @@ if (process.argv[2] === 'restore') {
   await restoreArchive(...process.argv.slice(3));
 } else {
 await ensureSeed();
+await controller.start();
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`hosting-lab listening on http://127.0.0.1:${PORT}/`);
 });
