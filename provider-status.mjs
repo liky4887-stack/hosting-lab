@@ -78,7 +78,7 @@ export function parseStatusDocument(body) {
 }
 
 export function createProviderStatus({
-  file, url = DEFAULT_URL, fetchImpl, intervalMs = 120_000, now = () => Date.now(),
+  file, url = DEFAULT_URL, fetchImpl, intervalMs = 120_000, minIntervalMs = 30_000, now = () => Date.now(),
 }) {
   if (!file) throw new Error('provider status needs a persistence file');
   const doFetch = fetchImpl ?? (async u => {
@@ -100,6 +100,10 @@ export function createProviderStatus({
   };
 
   async function checkNow() {
+    // Coalesce: a manual refresh within minIntervalMs of the last attempt
+    // (automatic or manual) reuses the current view instead of hitting the
+    // provider again, so 'refresh now' cannot bypass the polling limit.
+    if (lastFetch && now() - lastFetch.at < minIntervalMs) return view();
     try {
       const parsed = parseStatusDocument(await doFetch(url));
       snapshot = parsed;
@@ -129,6 +133,7 @@ export function createProviderStatus({
       generatedAt: snapshot ? new Date(snapshot.generatedAt * 1000).toISOString() : null,
       lastFetchOk: lastFetch?.ok ?? null,
       lastFetchAt: lastFetch ? new Date(lastFetch.at).toISOString() : null,
+      minIntervalMs,
       publicationFresh: snapshot?.publicationFresh ?? null,
       unverified: snapshot?.unverified ?? 0,
       components: snapshot?.components ?? [],

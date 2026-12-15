@@ -830,12 +830,15 @@ const controller = createController({ file: path.join(DATA, 'controller.json'), 
   afterStep: testMonitorDelay > 0 ? () => new Promise(resolve => setTimeout(resolve, testMonitorDelay)) : undefined,
 });
 // Live watch of Botkeep's PUBLIC status document (no account, no credentials).
-// Test runs (LAB_TEST_FIXTURES present, even empty) never touch the network:
-// the timer stays off and checks are driven through a local fixture URL.
+// Normal runs always use the fixed public URL built into provider-status.mjs;
+// BOTKEEP_STATUS_URL is honored only in test runs (LAB_TEST_FIXTURES present),
+// which never touch the network and drive checks through a local fixture URL.
+const testRun = Object.hasOwn(process.env, 'LAB_TEST_FIXTURES');
 const providerStatus = createProviderStatus({
   file: path.join(DATA, 'provider-status.json'),
-  url: process.env.BOTKEEP_STATUS_URL || undefined,
-  intervalMs: Object.hasOwn(process.env, 'LAB_TEST_FIXTURES') ? 0 : 120_000,
+  url: testRun ? process.env.BOTKEEP_STATUS_URL || undefined : undefined,
+  intervalMs: testRun ? 0 : 120_000,
+  minIntervalMs: testRun && process.env.LAB_TEST_PROVIDER_MIN_INTERVAL_MS ? Number(process.env.LAB_TEST_PROVIDER_MIN_INTERVAL_MS) : 30_000,
 });
 function controllerCard() {
   const { last_completed: last, current_scan: scan, last_matches_topology: matches, scan_error: scanError, storage_error: storageError } = controller.status();
@@ -1159,10 +1162,21 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/healthz') return json(res, 200, { ok: true });
     if (req.method === 'GET' && url.pathname === '/readyz') {
       const s = controller.status();
-      const sweep = !s.storage_error && !s.scan_error && s.last_matches_topology === true &&
-        !!s.last_completed && s.last_completed.results.every(r => r.failed === 0);
+      // Readiness requires a sweep that is current in BOTH senses: recorded
+      // against the live topology, measured here (not the last started sweep,
+      // so a reconfiguration immediately reads unready), and fresh (a persisted
+      // journal from long ago proves nothing about now).
+      const topologyMatch = await controller.matchesLiveTopology();
+      const sweepFresh = !!s.last_completed &&
+        Date.now() - Date.parse(s.last_completed.finished_at) < 3 * s.interval_ms;
+      // A persisted journal alone is never enough: a sweep must have completed
+      // in THIS process, against the live topology, and recently.
+      const sweep = !s.storage_error && !s.scan_error && s.completed_this_process === true &&
+        topologyMatch && sweepFresh && s.last_completed.results.every(r => r.failed === 0);
       const ready = access.configured && sweep;
-      return json(res, ready ? 200 : 503, { ready, checks: { access: access.configured, sweep }, at: new Date().toISOString() });
+      return json(res, ready ? 200 : 503, { ready,
+        checks: { access: access.configured, sweep, sweepFresh, topology: topologyMatch },
+        at: new Date().toISOString() });
     }
     if (!access.configured) return plain(res,503,'اضبط ملف حسابات المختبر المحلي أولاً');
     if (req.method === 'POST' && (req.headers.origin !== undefined || req.headers.authorization === undefined) &&

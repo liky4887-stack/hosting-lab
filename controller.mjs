@@ -8,6 +8,7 @@ export function createController({ file, write, slots, scope, probe, intervalMs,
   let scanError = false;
   let resumedFrom = null;
   let topology = null;
+  let completedThisProcess = false;
   const persist = async next => {
     try { await write(file, next); }
     catch (e) { storageError = true; throw e; }
@@ -42,6 +43,7 @@ export function createController({ file, write, slots, scope, probe, intervalMs,
     }
     await persist({ ...state, completed_count: state.completed_count + 1, pending: null,
       last_completed: { ...state.pending, finished_at: new Date().toISOString() } });
+    completedThisProcess = true;
   }
   async function tick() {
     try { await sweep(); scanError = false; }
@@ -72,9 +74,17 @@ export function createController({ file, write, slots, scope, probe, intervalMs,
       }
       void tick();
     },
+    // Readiness probe support: does the last completed sweep describe the
+    // topology as it is right now? Answers a boolean; the hash stays internal.
+    async matchesLiveTopology() {
+      if (!state.last_completed) return false;
+      try { return state.last_completed.topology === (await scope()).topology; }
+      catch { return false; }
+    },
     status() {
       return {
         mode: 'local-simulation', interval_ms: intervalMs, completed_count: state.completed_count,
+        completed_this_process: completedThisProcess,
         last_matches_topology: Boolean(topology && state.last_completed?.topology === topology),
         resumed_from: resumedFrom, storage_error: storageError, scan_error: scanError,
         last_completed: publicScan(state.last_completed), current_scan: publicScan(state.pending),

@@ -4,6 +4,11 @@ export const components = Object.freeze({ balancer:'موازن الحمل', site
 const labels = {ok:'سليم محلياً', degraded:'متعذّر', not_configured:'غير مهيّأ', not_tested:'لم يُفحص', failover:'المصدر الاحتياطي', hit:'من الكاش', miss:'لم تُستخدم نسخة محفوظة', bypass:'تخطّي الكاش', disabled:'غير مهيّأ'};
 const providerLabels = { operational:'سليم', degraded:'متدهور', unavailable:'غير متاح', unknown:'غير مؤكد', no_data:'لا توجد بيانات', stale:'بيانات قديمة' };
 const providerPill = { operational:'selected', degraded:'warning', unavailable:'critical', unknown:'warning', no_data:'', stale:'warning' };
+// Provider component rows say explicitly that the health is Botkeep's own
+// report, never a local measurement.
+const providerComponentLabels = { operational:'سليم · بلاغ المزوّد', degraded:'متدهور · بلاغ المزوّد', unavailable:'غير متاح · بلاغ المزوّد', unknown:'غير مؤكد لدى المصدر' };
+const providerComponentPill = { operational:'selected', degraded:'warning', unavailable:'critical', unknown:'' };
+const pout = (status, title, detail='') => `<article class="op-step"><strong>${esc(title)}</strong><span class="pill ${providerComponentPill[status] ?? ''}">${esc(providerComponentLabels[status] ?? status)}</span>${detail ? `<small>${esc(detail)}</small>` : ''}</article>`;
 const agoMinutes = ms => ms === null ? '' : ms < 60_000 ? 'قبل أقل من دقيقة' : `قبل ${ar(Math.floor(ms/60_000))} دقيقة`;
 // Public provider status: the JSON document Botkeep publishes for everyone at
 // status.botkeep.cloud. No login or key is used. Account-level data (bot state,
@@ -16,10 +21,8 @@ function providerStatusCard(p, owner) {
   const platform = p.components.filter(c => c.scope !== 'wings');
   const nodes = p.components.filter(c => c.scope === 'wings' && c.status !== 'retired');
   const nodesOk = nodes.filter(c => c.status === 'operational').length;
-  const rows = platform.filter(c => c.status !== 'retired').map(c => {
-    const state = c.status === 'operational' ? 'ok' : c.status === 'degraded' ? 'degraded' : c.status === 'unavailable' ? 'degraded' : 'not_tested';
-    return out(state, c.name, c.latencyMs === null ? '' : `${ar(c.latencyMs)} ms`);
-  }).join('');
+  const rows = platform.filter(c => c.status !== 'retired')
+    .map(c => pout(c.status, c.name, c.latencyMs === null ? '' : `${ar(c.latencyMs)} ms`)).join('');
   const staleNote = p.state === 'stale' ? `<p role="status">الوثيقة أقدم من عمرها المعلن، فتُعرض كبيانات قديمة لا كحالة سليمة.</p>` : '';
   const fetchNote = p.lastFetchOk === false && p.state !== 'stale' ? `<p role="status">تعذّر تحديث الحالة الآن؛ المعروض آخر وثيقة صالحة (${esc(agoMinutes(p.snapshotAgeMs))}).</p>` : '';
   const pubNote = p.publicationFresh === false ? `<p>تحديثات الفريق على صفحة الحالة قديمة حسب إعلان المصدر نفسه؛ تفاصيل البلاغات قد لا تكون حديثة.</p>` : '';
@@ -27,7 +30,7 @@ function providerStatusCard(p, owner) {
     <p>مصدر عام بدون حساب: <bdi dir="ltr">status.botkeep.cloud</bdi>. آخر وثيقة: <time dir="ltr" datetime="${esc(p.generatedAt ?? '')}">${esc(p.generatedAt ?? 'غير معروف')}</time> (${esc(agoMinutes(p.snapshotAgeMs))}).
     <span class="pill ${providerPill[p.state] ?? ''}">${esc(providerLabels[p.state] ?? p.state)}</span></p>
     ${staleNote}${fetchNote}${pubNote}
-    <div class="op-route">${rows}${out(nodesOk === nodes.length ? 'ok' : 'degraded', `عقد الاستضافة`, `${ar(nodesOk)} من ${ar(nodes.length)} سليمة`)}</div>
+    <div class="op-route">${rows}${pout(nodesOk === nodes.length ? 'operational' : 'degraded', `عقد الاستضافة`, `${ar(nodesOk)} من ${ar(nodes.length)} سليمة حسب بلاغ المزوّد`)}</div>
     ${p.unverified ? `<p>خانات بلا بيانات مؤكدة لدى المصدر: ${ar(p.unverified)} — لا تُحسب سليمة ولا تعطّل التقييم العام.</p>` : ''}
     ${p.incidents.length ? `<p>بلاغات نشطة معلنة: ${ar(p.incidents.length)} — ${p.incidents.map(i => esc(i.title)).join('، ')}</p>` : '<p>لا بلاغات نشطة معلنة في آخر وثيقة.</p>'}
     ${owner ? `<form method="post" action="/operations/provider-status/refresh"><button class="button">تحديث الحالة الآن</button></form>` : ''}
