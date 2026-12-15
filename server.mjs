@@ -8,7 +8,12 @@ import http from 'node:http';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gunzipSync } from 'node:zlib';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { DB_STORES, expandPartitions, partitionForDisk, routeStore, validateRecords } from './shard-format.mjs';
+import { encodeCheckpoint, MAX_CHECKPOINT_BYTES } from './checkpoint-codec.mjs';
+import { createRecoveryJobs } from './recovery-jobs.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createController } from './controller.mjs';
@@ -92,7 +97,6 @@ const backupsDir = (cid) => path.join(DATA, 'backups', cid);
 const siteFile = (cid, origin = 0) => path.join(DATA, 'sites', cid, `origin-${origin + 1}.html`);
 // Four named data stores per account, standing in for the four database
 // slots of the trial layout. Each store is one local JSON file.
-const DB_STORES = ['store-1', 'store-2', 'store-3', 'store-4'];
 const STORE_LABELS = { 'store-1': 'مخزن-١', 'store-2': 'مخزن-٢', 'store-3': 'مخزن-٣', 'store-4': 'مخزن-٤' };
 const dbFile = (cid, store, generation = 1) => path.join(DATA, 'db', cid, generation === 1 ? `${store}.json` : `${store}.g${generation}.json`);
 const atomicJson = async (file, value) => {
@@ -220,18 +224,6 @@ async function dbRead(cid, store, generation, month) {
   validateRecords(data, store);
   return data;
 }
-function validateRecords(data, store) {
-  if (!data?.collections || Object.getPrototypeOf(data.collections) !== Object.prototype) throw new Error('invalid shard');
-  for (const [name, docs] of Object.entries(data.collections)) {
-    if (!Array.isArray(docs) || docs.some(d => !d || typeof d.id !== 'string' || routeStore(name, d.id) !== store) ||
-      new Set(docs.map(d => d.id)).size !== docs.length) throw new Error('invalid shard records');
-  }
-}
-function routeStore(collection, id) {
-  let h = 0;
-  for (const ch of `${collection}:${id}`) h = (h * 31 + ch.codePointAt(0)) >>> 0;
-  return DB_STORES[h % DB_STORES.length];
-}
 async function readCollection(cid, collection, provider, month) {
   const results = await Promise.allSettled(DB_STORES.map(async (store) => {
     const data = await dbRead(cid, store, provider.slots[store].generation, month);
@@ -258,37 +250,6 @@ async function dbAddDoc(cid, collection, doc) {
   });
   if (collection === SITE_COLLECTION) await queueSiteReplica(cid);
   return { stored, store };
-}
-
-const monthOf = d => /^\d{4}-(0[1-9]|1[0-2])/.test(d.created_at ?? '') ? d.created_at.slice(0,7) : 'legacy';
-function partitionForDisk(data) {
-  const partitions = Object.create(null);
-  for (const [name, records] of Object.entries(data.collections)) {
-    for (const d of records) {
-      const month = monthOf(d);
-      partitions[month] ??= Object.create(null);
-      (partitions[month][name] ??= []).push(d);
-    }
-  }
-  return { format: 2, partitions };
-}
-function expandPartitions(raw, month) {
-  // Legacy files and checked-in synthetic fixtures use the portable format.
-  if (raw.format !== 2) {
-    if (!month) return raw;
-    return { collections: Object.fromEntries(Object.entries(raw.collections).map(([n, docs]) => [n, docs.filter(d=>monthOf(d)===month)])) };
-  }
-  if (!raw.partitions || Object.getPrototypeOf(raw.partitions) !== Object.prototype) throw new Error('invalid shard partitions');
-  const collections = Object.create(null);
-  for (const [key,bucket] of Object.entries(raw.partitions)) {
-    if (month && key !== month) continue;
-    if (!bucket || Object.getPrototypeOf(bucket) !== Object.prototype) throw new Error('invalid partition bucket');
-    for (const [name, records] of Object.entries(bucket)) {
-      if (!Array.isArray(records) || records.some(d=>monthOf(d)!==key)) throw new Error('record in wrong month');
-      (collections[name] ??= []).push(...records);
-    }
-  }
-  return { collections: { ...collections } };
 }
 
 // Optional read replica for the simulated site collection. On source commit,
@@ -396,6 +357,27 @@ function metricsNs(cid) {
   }
   return metrics.get(cid);
 }
+// Bounded per-company samples. Keep cache classes apart so a high hit rate
+// cannot hide the expensive or degraded path. These reset on process restart.
+const performanceSamples = new Map();
+const SAMPLE_MAX = 120;
+function recordPerformance(cid,trace) {
+  const bands = performanceSamples.get(cid) ?? Object.create(null);
+  const mode = trace.status !== 200 || trace.distributor === 'degraded' ? 'degraded' : trace.cache;
+  const band = bands[mode] ??= [];
+  band.push({ms:trace.ms,queueMs:trace.queueMs});
+  if (band.length > SAMPLE_MAX) band.shift();
+  performanceSamples.set(cid,bands);
+}
+function performanceView(cid) {
+  const bands = performanceSamples.get(cid) ?? {};
+  const pct = (a,p) => a[Math.ceil(p*a.length)-1];
+  return Object.fromEntries(Object.entries(bands).map(([mode,samples])=>{
+    const durations = samples.map(x=>x.ms).sort((a,b)=>a-b);
+    const queues = samples.map(x=>x.queueMs).sort((a,b)=>a-b);
+    return [mode,{count:samples.length,p50Ms:pct(durations,0.5),p95Ms:pct(durations,0.95),queueP95Ms:pct(queues,0.95)}];
+  }));
+}
 async function loadSiteContent(cid, bypass = false) {
   const m = metricsNs(cid);
   m.requests += 1;
@@ -438,10 +420,11 @@ async function serveSite(cid, originIndex = 0) {
 
 async function routeSite(cid, bypass) {
   const t0 = performance.now();
-  const trace = { routing: 'degraded', origin: null, cache: 'not_tested', distributor: 'not_tested', status: 503 };
+  const trace = { routing: 'degraded', origin: null, cache: 'not_tested', distributor: 'not_tested', status: 503, queueMs: 0 };
   const finish = body => {
     const result = { ...trace, at: new Date().toISOString(), ms: Math.round((performance.now()-t0)*100)/100 };
     requests.set(cid,result);
+    recordPerformance(cid,result);
     return { ...result, body };
   };
   const active = await currentOrigin(cid);
@@ -461,7 +444,11 @@ async function routeSite(cid, bypass) {
     trace.cache = 'disabled'; trace.distributor = 'not_configured'; trace.status = 200;
     return finish(shell);
   }
-  const data = await inCapacity(cid, () => loadSiteContent(cid,bypass));
+  const queuedAt = performance.now();
+  const data = await inCapacity(cid, () => {
+    trace.queueMs = Math.round((performance.now()-queuedAt)*100)/100;
+    return loadSiteContent(cid,bypass);
+  });
   trace.cache = bypass ? 'bypass' : data.source === 'cache' ? 'hit' : 'miss';
   trace.distributor = data.source === 'cache' ? 'not_tested' : data.source === 'degraded' ? 'degraded' : 'ok';
   trace.status = 200; // Existing site contract: visible fallback without stale content on shard failure.
@@ -659,21 +646,33 @@ const currentOriginIndex = (provider,cid) => Math.max(0, SITE_ORIGINS.indexOf(pr
 // A single atomic archive contains the tenant profile, site shells, and the
 // four verified shard partitions. Runtime bundles are never pushed by this app.
 const withSlots = fn => DB_STORES.reduceRight((next, slot) => () => withLock(`slot:${slot}`, next), fn)();
+// Capture a consistent byte snapshot while locks are held. Parsing and gzip
+// run after lock release on a worker thread, off the HTTP event loop.
+let encodingCheckpoint = false;
 async function tenantArchive(cid) {
-  return withLock('topology', () => withSlots(async () => {
-    const reg = await readRegistry();
-    const profile = reg.accounts[cid]?.profile;
-    if (!profile || !reg.accounts[cid].services.db) throw error(409, 'شغّل المخازن الأربعة قبل الحفظ');
-    const provider = await readProvider();
-    const shards = Object.fromEntries(await Promise.all(DB_STORES.map(async slot => [slot, await dbRead(cid,slot,provider.slots[slot].generation)])));
-    const origin = currentOriginIndex(provider, cid);
-    return gzipSync(JSON.stringify({ version: 1, checkpoint_id: randomUUID(), created_at: new Date().toISOString(), tenant: cid,
-      destination: profile.checkpoint_target, profile, origin, shards }), {level: 9});
-  }));
+  if (encodingCheckpoint) throw error(429, 'عامل النسخ مشغول، حاول بعد انتهاء المهمة');
+  encodingCheckpoint = true;
+  try {
+    const snapshot = await withLock('topology', () => withSlots(async () => {
+      const reg = await readRegistry();
+      const profile = reg.accounts[cid]?.profile;
+      if (!profile || !reg.accounts[cid].services.db) throw error(409, 'شغّل المخازن الأربعة قبل الحفظ');
+      const provider = await readProvider();
+      const files = DB_STORES.map(slot => dbFile(cid, slot, provider.slots[slot].generation));
+      const sizes = await Promise.all(files.map(file => fs.stat(file)));
+      if (sizes.reduce((n, meta) => n + meta.size, 0) > MAX_CHECKPOINT_BYTES) throw error(413, 'الحزمة أكبر من حد المختبر');
+      const raw = await Promise.all(files.map(file => fs.readFile(file)));
+      return {
+        header: { version: 1, checkpoint_id: randomUUID(), created_at: new Date().toISOString(), tenant: cid,
+          destination: profile.checkpoint_target, profile, origin: currentOriginIndex(provider, cid) }, raw,
+      };
+    }));
+    return await encodeCheckpoint(snapshot);
+  } finally { encodingCheckpoint = false; }
 }
 async function restoreArchive(input, tenant, repo, branch) {
   if (!process.env.LAB_DATA_DIR || !safeTenant(tenant) || !safeRepo(repo) || !safeBranch(branch)) throw new Error('Provide isolated LAB_DATA_DIR and expected tenant/repository/branch.');
-  const bundle = JSON.parse(gunzipSync(await fs.readFile(input), {maxOutputLength: 64*1024*1024}));
+  const bundle = JSON.parse(gunzipSync(await fs.readFile(input), {maxOutputLength: MAX_CHECKPOINT_BYTES}));
   const target = { repo, branch };
   if (bundle.version !== 1 || bundle.tenant !== tenant || bundle.profile?.id !== tenant || !isDeepStrictEqual(bundle.destination,target) || !isDeepStrictEqual(bundle.profile.checkpoint_target,target) ||
       !isDeepStrictEqual(Object.keys(bundle.shards ?? {}).sort(),DB_STORES) || ![0,1].includes(bundle.origin)) throw new Error('Wrong tenant, destination, or incomplete checkpoint.');
@@ -692,12 +691,30 @@ async function restoreArchive(input, tenant, repo, branch) {
     await Promise.all(DB_STORES.map(slot=>atomicJson(path.join(stage,'db',tenant,`${slot}.json`),bundle.shards[slot])));
     const dir=path.join(stage,'sites',tenant); await fs.mkdir(dir,{recursive:true});
     await Promise.all([1,2].map(i=>fs.writeFile(path.join(dir,`origin-${i}.html`),renderHostedSite(bundle.profile),'utf8')));
+    // Read back staged files before making this restore visible.
+    for (const slot of DB_STORES) {
+      const file = path.join(stage,'db',tenant,`${slot}.json`);
+      if (!isDeepStrictEqual(JSON.parse(await fs.readFile(file,'utf8')),bundle.shards[slot])) throw new Error('Restored shard does not match checkpoint.');
+    }
+    const expectedSite = renderHostedSite(bundle.profile);
+    for (const i of [1,2]) if (await fs.readFile(path.join(dir,`origin-${i}.html`),'utf8') !== expectedSite) throw new Error('Restored site does not match checkpoint.');
+    if (!isDeepStrictEqual(JSON.parse(await fs.readFile(path.join(stage,'registry.json'),'utf8')),reg) ||
+        !isDeepStrictEqual(JSON.parse(await fs.readFile(path.join(stage,'provider.json'),'utf8')),provider)) throw new Error('Restored configuration does not match checkpoint.');
     try { await fs.access(DATA); throw new Error('Restore destination already exists.'); }
     catch (e) { if(e.code!=='ENOENT') throw e; }
     await fs.rename(stage, DATA);
     console.log(`restored ${tenant} from ${bundle.checkpoint_id}`);
   } finally { await fs.rm(stage,{recursive:true,force:true}); }
 }
+
+const recovery = createRecoveryJobs({
+  root: path.join(DATA,'recovery-jobs'), write: atomicJson, archive: tenantArchive,
+  drill: async ({ input, directory, tenant, destination }) => {
+    await promisify(execFile)(process.execPath,[fileURLToPath(import.meta.url),'restore',input,tenant,destination.repo,destination.branch], {
+      env: { ...process.env, LAB_DATA_DIR: directory }, timeout: 60_000,
+    });
+  },
+});
 
 // -------------------------------------------------------------------- backups
 async function listBackups(cid) {
@@ -1200,6 +1217,10 @@ const server = http.createServer(async (req, res) => {
       if (requested && !COMPANIES[account]) return plain(res,404,'حساب غير معروف');
       const company = COMPANIES[account];
       const state = company ? await operationState(account) : null;
+      if (state && owner) {
+        state.recovery = {...recovery.view(account),available:Boolean((await getServices(account)).db)};
+        state.performance = performanceView(account);
+      }
       if (wantsJson) {
         const {monitor,...scoped} = state ?? {};
         return json(res,200,{ tenant: company ? {id:account,name:company.name} : null, ...scoped, ...(owner ? {monitor:monitor ?? null}: {}) });
@@ -1270,9 +1291,28 @@ const server = http.createServer(async (req, res) => {
     const archive = url.pathname.match(/^\/checkpoints\/([a-z][a-z0-9-]*)\.json\.gz$/);
     if (archive && req.method === 'GET') {
       if (!COMPANIES[archive[1]]) throw error(404, 'حساب غير معروف');
-      const data = await tenantArchive(archive[1]);
+      if (recovery.busy()) throw error(429,'عامل الاستعادة مشغول');
+      const { bytes: data } = await tenantArchive(archive[1]);
       res.writeHead(200, {'content-type':'application/gzip','content-disposition':`attachment; filename=${archive[1]}.json.gz`, 'cache-control':'no-store'});
       return res.end(data);
+    }
+    const recoveryRoute = url.pathname.match(/^\/recovery\/([a-z][a-z0-9-]*)(?:\/(latest\.json\.gz))?$/);
+    if (recoveryRoute && owner) {
+      const [,cid,download] = recoveryRoute;
+      if (!COMPANIES[cid]) return plain(res,404,'حساب غير معروف');
+      if (req.method === 'GET' && !download) return json(res,200,recovery.view(cid));
+      if (req.method === 'POST' && !download) {
+        if (!(await getServices(cid)).db) throw error(409,'شغّل المخازن الأربعة قبل الحفظ');
+        if (encodingCheckpoint && !recovery.busy()) throw error(429,'عامل النسخ مشغول');
+        const job = await recovery.enqueue(cid);
+        return wantsJson ? json(res,202,job) : redirect(`/operations?account=${cid}`);
+      }
+      if (req.method === 'GET' && download) {
+        const data = await recovery.download(cid);
+        res.writeHead(200, {'content-type':'application/gzip','content-disposition':`attachment; filename=${cid}-verified.json.gz`});
+        return res.end(data);
+      }
+      return plain(res,405,'طريقة غير مدعومة');
     }
     if (url.pathname === '/controller/status') {
       if (req.method !== 'GET') return plain(res, 405, 'للقراءة فقط');
@@ -1435,6 +1475,7 @@ if (process.argv[2] === 'restore') {
   await restoreArchive(...process.argv.slice(3));
 } else {
 await ensureSeed();
+await recovery.start(Object.keys(COMPANIES));
 await controller.start();
 await providerStatus.start();
 server.listen(PORT, '127.0.0.1', () => {

@@ -43,6 +43,23 @@ const layout = (title, detail, actions, body) => `<!doctype html><html lang="ar"
 export function loginPage(message) {
   return layout('الدخول إلى المختبر','لوحة محلية خاصة، ببيانات تجريبية فقط.','',card('مفتاح الحساب المحلي',`${message ? `<p role="status">${esc(message)}</p>`:''}<form class="op-login" action="/session/login" method="post"><label>مفتاح الدخول <input type="password" name="key" minlength="43" maxlength="128" required autocomplete="current-password" dir="ltr"></label><button class="button primary">دخول</button></form>`,'op-login-card'));
 }
+function recoveryCard(cid,recovery) {
+  const {job,lastVerified,busy,journalError,available} = recovery;
+  const state = journalError ? 'تعذّر فتح سجل المهام' : ({queued:'في الانتظار',running:'استعادة تجريبية جارية',verified:'نجحت الاستعادة التجريبية',failed:'لم تنجح المهمة'})[job?.status] ?? 'لا توجد مهمة بعد';
+  const date = value => `<time dir="ltr" datetime="${esc(value)}">${esc(value.replace('T',' ').replace(/\.\d{3}Z$/,' UTC'))}</time>`;
+  const evidence = lastVerified ? `<div class="op-route"><article class="op-step"><strong>وقت نقطة الحفظ</strong>${date(lastVerified.checkpointAt)}</article><article class="op-step"><strong>وقت التحقق</strong>${date(lastVerified.verifiedAt)}</article>
+    <article class="op-step"><strong>مدة تجربة الاستعادة</strong><bdi dir="ltr">${ar(lastVerified.restoreMs)} ms</bdi></article><article class="op-step"><strong>حجم الحزمة</strong><bdi dir="ltr">${ar(lastVerified.bytes/1024)} KiB</bdi></article></div>` : '';
+  const run = available && !busy && !journalError ? `<form method="post" action="/recovery/${cid}"><button class="button primary">أنشئ نسخة وجرّب استعادتها</button></form>` : '';
+  return card('النسخ والاستعادة',`<p>عامل محلي يحفظ بيانات الشركة في حزمة، ثم يستعيدها في مجلد فارغ ويتحقق من المخازن الأربعة والموقع قبل إتاحة التنزيل.</p><p role="status"><strong>${esc(state)}</strong>${job?.status==='failed' && lastVerified ? ' · آخر حزمة ناجحة لا تزال متاحة.' : ''}${busy && !['running','queued'].includes(job?.status) ? ' · العامل مشغول حالياً.' : ''}${!available ? ' · شغّل المخازن أولاً.' : ''}</p>${evidence}<div class="op-actions">${run}${busy?btn('حدّث الصفحة',`/operations?account=${cid}`):''}${lastVerified?btn('نزّل آخر حزمة مجرّبة',`/recovery/${cid}/latest.json.gz`):''}</div><small>محلي فقط. لا جدولة ولا نسخة خارج الجهاز، ولا تتضمن الحزمة الحسابات أو مراجع الربط.</small>`);
+}
+function performanceCard(samples) {
+  const categories = {hit:'من الكاش',miss:'قراءة جديدة',bypass:'تخطّي الكاش',degraded:'رد متدهور',disabled:'بدون مخازن'};
+  const rows=Object.entries(categories).filter(([key])=>samples[key]).map(([key,title])=>{
+    const s=samples[key];
+    return `<article class="op-step"> <strong>${title}</strong><small>${ar(s.count)} عينة</small><bdi dir="ltr">p50 ${ar(s.p50Ms)} ms · p95 ${ar(s.p95Ms)} ms</bdi><small>انتظار العمل p95: <bdi dir="ltr">${ar(s.queueP95Ms)} ms</bdi></small></article>`;
+  }).join('');
+  return card('قياس تأخير الموقع',`<p>حتى ١٢٠ طلباً حديثاً لكل مسار. ‏p95 هو زمن لم تتجاوزه ٩٥٪ من هذه الطلبات. القياس محلي داخل الخادم ويبدأ من جديد عند إعادة التشغيل.</p>${rows ? `<div class="op-route">${rows}</div>` : '<small>لا توجد عينات بعد. افتح الموقع لتسجيل أول طلب.</small>'}`);
+}
 export function operationsPage({company, companies, owner, state}) {
   const cid = company?.id;
   const picker = owner ? `<form class="op-actions" method="get" action="/operations"><label>الشركة <select name="account" required>${companies.map(c=>`<option value="${esc(c.id)}" ${cid===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><button class="button">عرض</button></form>${btn('لوحة المالك', `/${cid ? `?account=${cid}`:''}`)}`:'<span class="pill">حساب شركة · قراءة فقط</span>';
@@ -56,5 +73,5 @@ export function operationsPage({company, companies, owner, state}) {
   const rows = Object.entries(components).map(([slot,label])=>`<div class="op-binding"><label${owner?` for="ref-${slot}"`:''}>${label}</label>${owner ? `<form class="op-actions" method="post" action="/operations/bindings/${cid}/${slot}"><input id="ref-${slot}" name="reference" maxlength="56" dir="ltr" value="${esc(bindings[slot] ?? '')}" placeholder="sim://fixture/example"><button class="button">حفظ</button></form>` : `<code>${esc(bindings[slot] ?? 'غير مربوط')}</code>`}</div>`).join('');
   const inventory = card('خريطة الربط للشركة',`<p>٤ بوتات · ٤ قواعد · موقع · موزّع · موازن. مراجع وهمية للتوثيق فقط، لا تشغّل أو تغيّر أي خدمة.${owner?' الحقل الفارغ يزيل المرجع.':''}</p><div class="op-bindings">${rows}</div>`);
   const provider = providerStatusCard(state.provider, owner);
-  return layout(title,detail,actions,content+stores+inventory+provider);
+  return layout(title,detail,actions,content+(owner ? recoveryCard(cid,state.recovery)+performanceCard(state.performance) : '')+stores+inventory+provider);
 }
