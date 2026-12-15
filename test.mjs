@@ -1,5 +1,6 @@
 // Synthetic checks use their own temporary state and never touch the dashboard's data.
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { promises as fs } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
@@ -8,10 +9,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = await fs.mkdtemp(path.join(os.tmpdir(), 'hosting-lab-tests-'));
+const testKey = 'A'.repeat(43); // synthetic fixture only
+const accessFile = path.join(DATA,'test-accounts.json');
+await fs.writeFile(accessFile, JSON.stringify([{role:'owner',sha256:createHash('sha256').update(testKey).digest('hex')}]),{mode:0o600});
+const fetch = (url, opts={}) => {
+  const headers = new Headers(opts.headers);
+  if (new URL(url).hostname !== '127.0.0.1') throw new Error('Unexpected test request target');
+  headers.set('Authorization', `Bearer ${testKey}`);
+  return globalThis.fetch(url, {...opts, headers});
+};
 const PORT = 7391;
 const base = `http://127.0.0.1:${PORT}`;
 const start = (dir=DATA, port=PORT, env={}) => spawn(process.execPath, ['server.mjs'], {
-  cwd: ROOT, env: { ...process.env, PORT: String(port), LAB_DATA_DIR: dir, LAB_TEST_FIXTURES: '1', ...env },
+  cwd: ROOT, env: { ...process.env, PORT: String(port), LAB_DATA_DIR: dir, LAB_TEST_FIXTURES: '1', LAB_ACCESS_FILE: accessFile, ...env },
   stdio: ['ignore', 'pipe', 'inherit'],
 });
 const ready = async (proc) => {
@@ -659,7 +669,7 @@ try {
   await fs.rm(DATA, {recursive:true, force:true});
 }
 
-await fs.writeFile(path.join(ROOT, 'run-results.json'), JSON.stringify({
+if (process.env.LAB_TEST_RESULTS_PATH) await fs.writeFile(process.env.LAB_TEST_RESULTS_PATH, JSON.stringify({
   node: process.version,
   processes: 1,
   accounts: ['nour', 'madar'],

@@ -12,6 +12,8 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createController } from './controller.mjs';
+import { loadAccess, tenantRoute } from './access.mjs';
+import { components, loginPage, operationsPage } from './operations.mjs';
 import { screens } from './ui/screens.mjs';
 import { renderScreen } from './ui/view.mjs';
 const labCss = await fs.readFile(new URL('./ui/lab.css', import.meta.url), 'utf8');
@@ -20,6 +22,11 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.resolve(process.env.LAB_DATA_DIR || path.join(ROOT, 'data'));
 const PORT = Number(process.env.PORT) || 7300;
 const MAX_BODY = 64 * 1024;
+const operationsCss = await fs.readFile(new URL('./operations.css', import.meta.url), 'utf8');
+const allowedHost = `127.0.0.1:${PORT}`;
+const access = process.argv[2] === 'restore' ? null : await loadAccess(process.env.LAB_ACCESS_FILE);
+const requests = new Map();
+const routingLabel = i => `origin-${i+1}`;
 
 // Hosted tenant companies. The dashboard starts EMPTY by default: no company
 // is pre-populated. Tenants are added at runtime (form or local API) and
@@ -388,24 +395,25 @@ function metricsNs(cid) {
   }
   return metrics.get(cid);
 }
-async function loadSiteContent(cid) {
+async function loadSiteContent(cid, bypass = false) {
   const m = metricsNs(cid);
   m.requests += 1;
   const t0 = performance.now();
   const v = versions.get(cid) ?? 0;
   const provider = await readProvider();
   const identity = DB_STORES.map(store => provider.slots[store].generation).join(':');
-  const prior = cacheGet(cid, SITE_CACHE_KEY);
+  const prior = bypass ? {hit:false} : cacheGet(cid, SITE_CACHE_KEY);
   for (const store of DB_STORES) m.routes[store] = (m.routes[store] ?? 0) + 1;
   // Check every shard before serving a cached aggregate. Reads use a
   // single generation map so an in-flight switch never mixes generations.
-  const health = await Promise.allSettled(DB_STORES.map(store => fs.stat(dbFile(cid, store, provider.slots[store].generation))));
-  const stamps = health.every(r => r.status === 'fulfilled') ? health.map(r => `${r.value.ino}:${r.value.mtimeMs}:${r.value.size}`).join(':') : null;
+  const health = bypass ? [] : await Promise.allSettled(DB_STORES.map(store => fs.stat(dbFile(cid, store, provider.slots[store].generation))));
+  const stamps = health.length === DB_STORES.length && health.every(r => r.status === 'fulfilled') ? health.map(r => `${r.value.ino}:${r.value.mtimeMs}:${r.value.size}`).join(':') : null;
   let source, docs;
   if (stamps && prior.hit && prior.value.identity === identity && prior.value.stamps === stamps && v === (versions.get(cid) ?? 0)) {
     source = 'cache'; docs = prior.value.docs; m.cache_hits++;
   } else {
-    m.cache_misses++;
+    if (bypass) m.cache_bypasses = (m.cache_bypasses ?? 0) + 1;
+    else m.cache_misses++;
     m.db_reads += DB_STORES.length;
     const combined = await readCollection(cid, SITE_COLLECTION, provider);
     for (const store of combined.missing) m.failures[store] = (m.failures[store] ?? 0) + 1;
@@ -415,16 +423,48 @@ async function loadSiteContent(cid) {
   }
   m.last_source = source;
   m.last_ms = Math.round((performance.now() - t0) * 100) / 100;
-  return { docs, source, store: 'المخازن الأربعة' };
+  return { docs, source, ms: m.last_ms, store: 'المخازن الأربعة' };
 }
 async function serveSite(cid, originIndex = 0) {
   const services = await getServices(cid);
   const shell = await fs.readFile(siteFile(cid, originIndex), 'utf8');
   if (services.db) {
     const data = await inCapacity(cid, () => loadSiteContent(cid));
-    return shell.replace('<!--LAB_CONTENT-->', () => renderSiteContent({ ...data, ms: metricsNs(cid).last_ms }));
+    return shell.replace('<!--LAB_CONTENT-->', () => renderSiteContent(data));
   }
   return shell;
+}
+
+async function routeSite(cid, bypass) {
+  const t0 = performance.now();
+  const trace = { routing: 'degraded', origin: null, cache: 'not_tested', distributor: 'not_tested', status: 503 };
+  const finish = body => {
+    const result = { ...trace, at: new Date().toISOString(), ms: Math.round((performance.now()-t0)*100)/100 };
+    requests.set(cid,result);
+    return { ...result, body };
+  };
+  const active = await currentOrigin(cid);
+  let shell;
+  for (const i of [active, 1-active]) {
+    try {
+      const candidate = await fs.readFile(siteFile(cid,i),'utf8');
+      if (!candidate.includes('<!--LAB_CONTENT-->')) continue;
+      shell = candidate;
+      trace.origin = routingLabel(i);
+      trace.routing = i === active ? 'ok' : 'failover';
+      break;
+    } catch { /* the other local origin may still be available */ }
+  }
+  if (!shell) return finish(null);
+  if (!(await getServices(cid)).db) {
+    trace.cache = 'disabled'; trace.distributor = 'not_configured'; trace.status = 200;
+    return finish(shell);
+  }
+  const data = await inCapacity(cid, () => loadSiteContent(cid,bypass));
+  trace.cache = bypass ? 'bypass' : data.source === 'cache' ? 'hit' : 'miss';
+  trace.distributor = data.source === 'cache' ? 'not_tested' : data.source === 'degraded' ? 'degraded' : 'ok';
+  trace.status = 200; // Existing site contract: visible fallback without stale content on shard failure.
+  return finish(shell.replace('<!--LAB_CONTENT-->', () => renderSiteContent(data)));
 }
 
 // ------------------------------------------------------------------ pipeline
@@ -954,7 +994,7 @@ async function renderLab(id, activeId, extra='') {
   const expiryDetail = () => `<section class="card"><h2>الحسابات الخمسة للمختبر</h2><p>تواريخ ونسب وهمية. التنبيه قبل الانتهاء بـ٧ أيام أو عند بلوغ ٨٥٪.</p><div class="table-scroll"><table><thead><tr><th>الحساب</th><th>المتبقي</th><th>الانتهاء</th><th>RAM</th><th>التخزين</th></tr></thead><tbody>${state.slots.map(s=>`<tr><td>${esc(s.label)}</td><td>${s.expired?'انتهت':`${toArNum(s.days_left)} يوم`}</td><td>${esc(new Date(s.ends_at).toLocaleDateString('ar'))}</td><td>${toArNum(s.ram)}٪</td><td>${toArNum(s.disk)}٪</td></tr>`).join('')}</tbody></table></div></section>`;
   let embedded = '';
   switch (id) {
-    case 'today': embedded = controllerCard() + serviceLinks + (active ? dataPathCard(active,m) + pipeline + scale + resources + continuity + archive + snapshot : '') + await providerCard() + bindingMapCard(p) + addCompanyCard() + alertsCard(p); break;
+    case 'today': embedded = `<section class="card"><h2>مركز التشغيل</h2><p>حالة المسار والربط لكل شركة.</p><a class="button accent" href="/operations${active ? `?account=${active.id}` : ''}">فتح مركز التشغيل</a></section>` + controllerCard() + serviceLinks + (active ? dataPathCard(active,m) + pipeline + scale + resources + continuity + archive + snapshot : '') + await providerCard() + bindingMapCard(p) + addCompanyCard() + alertsCard(p); break;
     case 'settings': embedded = controllerCard() + bindingMapCard(p) + await providerCard() + scale; break;
     case 'schedule': case 'activity': case 'stock': embedded = expiryDetail() + (id==='activity'?controllerCard():''); break;
     case 'new-job': case 'onboarding': embedded = addCompanyCard() + (id==='onboarding'?pipeline:''); break;
@@ -1070,15 +1110,82 @@ const plain = (res, status, text) => {
   res.end(text);
 };
 
+const bindingsFile = path.join(DATA,'tenant-bindings.json');
+async function tenantBindings() {
+  try { return JSON.parse(await fs.readFile(bindingsFile,'utf8')); }
+  catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
+}
+async function operationState(cid) {
+  const [p, services, bindings] = await Promise.all([readProvider(),getServices(cid),tenantBindings()]);
+  const scope = {
+    sites: services.site ? [[cid,currentOriginIndex(p,cid)]] : [], databases: services.db ? [cid] : [],
+    generations: Object.fromEntries(DB_STORES.map(slot=>[slot,p.slots[slot].generation])),
+  };
+  const standby = {...scope, sites:scope.sites.map(([id,i])=>[id,1-i])};
+  const [origin,backup,...stores] = await Promise.all([monitorProbe('site-host',scope),monitorProbe('site-host',standby),...DB_STORES.map(slot=>monitorProbe(slot,scope))]);
+  const status = controller.status();
+  const sweepAt = status.last_completed?.finished_at;
+  const fresh = status.last_matches_topology && sweepAt && Date.now() - Date.parse(sweepAt) < 3 * status.interval_ms;
+  return { checks: {origin:origin.health,standby:backup.health,stores:stores.map(s=>s.health)}, last:requests.get(cid) ?? null, bindings:bindings[cid] ?? {},
+    monitor: status.storage_error || status.scan_error ? 'تعذّر تحديث سجل الفحص' : fresh ? `جولة محفوظة: ${sweepAt}` : 'بانتظار نتيجة حديثة للإعداد الحالي' };
+}
+
 const server = http.createServer(async (req, res) => {
   try {
-    const url = new URL(req.url, 'http://127.0.0.1');
-    const account = url.searchParams.get('account') || Object.keys(COMPANIES)[0];
+    res.setHeader('cache-control','private, no-store');
+    res.setHeader('x-content-type-options','nosniff');
+    res.setHeader('referrer-policy','same-origin');
+    res.setHeader('content-security-policy',"default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    if (req.headers.host !== allowedHost || !req.url?.startsWith('/') || req.url.startsWith('//')) return plain(res,400,'عنوان المختبر غير صالح');
+    const url = new URL(req.url, `http://${allowedHost}`);
     const wantsJson = (req.headers.accept ?? '').includes('application/json');
     const redirect = (location) => { res.writeHead(303, { location }); res.end(); };
-    if (req.method === 'GET' && url.pathname === '/lab-ui.css') {
-      res.writeHead(200, {'content-type':'text/css; charset=utf-8', 'x-content-type-options':'nosniff'});
-      return res.end(labCss);
+    if (req.method === 'GET' && ['/lab-ui.css','/operations.css'].includes(url.pathname)) {
+      res.writeHead(200, {'content-type':'text/css; charset=utf-8'});
+      return res.end(url.pathname === '/lab-ui.css' ? labCss : operationsCss);
+    }
+    if (!access.configured) return plain(res,503,'اضبط ملف حسابات المختبر المحلي أولاً');
+    if (req.method === 'POST' && (req.headers.origin !== undefined || req.headers.authorization === undefined) &&
+        req.headers.origin !== `http://${allowedHost}`) return plain(res,403,'مصدر الطلب غير مصرح');
+    if (url.pathname === '/session/login' && req.method === 'GET') return html(res,200,loginPage());
+    if (url.pathname === '/session/login' && req.method === 'POST') {
+      if (!(req.headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded')) return plain(res,415,'صيغة غير صالحة');
+      const key = new URLSearchParams(await readBody(req)).get('key');
+      if (!access.login(req,res,key)) return html(res,401,loginPage('مفتاح الدخول غير صالح.'));
+      return redirect('/operations');
+    }
+    const principal = access.principal(req);
+    if (!principal) return req.method === 'GET' && url.pathname === '/' && !wantsJson ? redirect('/session/login') : plain(res,401,'يلزم تسجيل الدخول');
+    const owner = principal.role === 'owner';
+    if (url.pathname === '/session/logout' && req.method === 'POST') { access.logout(req,res); return redirect('/session/login'); }
+    const requested = url.searchParams.get('account');
+    const account = owner ? (requested || Object.keys(COMPANIES)[0]) : principal.tenant;
+    if (!owner && (!COMPANIES[account] || (requested !== null && requested !== account) ||
+        !tenantRoute(req.method,url.pathname,account) || url.searchParams.has('cache'))) return plain(res,404,'غير موجود');
+    if (req.method === 'GET' && (url.pathname === '/operations' || !owner && url.pathname === '/')) {
+      if (requested && !COMPANIES[account]) return plain(res,404,'حساب غير معروف');
+      const company = COMPANIES[account];
+      const state = company ? await operationState(account) : null;
+      if (wantsJson) {
+        const {monitor,...scoped} = state ?? {};
+        return json(res,200,{ tenant: company ? {id:account,name:company.name} : null, ...scoped, ...(owner ? {monitor:monitor ?? null}: {}) });
+      }
+      return html(res,200,operationsPage({ company, owner, state, companies:owner ? Object.values(COMPANIES):[] }));
+    }
+    const bind = url.pathname.match(/^\/operations\/bindings\/([a-z][a-z0-9-]*)\/([a-z0-9-]+)$/);
+    if (bind && req.method === 'POST') {
+      const [,cid,slot] = bind;
+      if (!owner || !COMPANIES[cid] || !Object.hasOwn(components,slot)) return plain(res,404,'غير موجود');
+      const reference = new URLSearchParams(await readBody(req)).get('reference');
+      if (reference === null || reference !== '' && !/^sim:\/\/fixture\/[a-z0-9][a-z0-9-]{0,39}$/.test(reference)) return plain(res,400,'تُقبل مراجع sim://fixture/ الوهمية فقط');
+      await withLock('tenant-binding-map',async () => {
+        const all = await tenantBindings();
+        all[cid] ??= {};
+        if (reference) all[cid][slot] = reference;
+        else delete all[cid][slot];
+        await atomicJson(bindingsFile,all);
+      });
+      return wantsJson ? json(res,200,{slot,reference:reference || null}) : redirect(`/operations?account=${cid}`);
     }
     if (req.method === 'GET' && url.pathname.startsWith('/lab/')) {
       const screen = screens.find(s => s.id === url.pathname.slice(5));
@@ -1203,10 +1310,11 @@ const server = http.createServer(async (req, res) => {
     if (siteMatch && req.method === 'GET') {
       const c = COMPANIES[siteMatch[1]];
       if (!c) return plain(res, 404, 'موقع غير معروف');
-      const i = await currentOrigin(c.id);
-      res.setHeader('x-lab-origin', `origin-${i+1}`);
-      html(res, 200, await serveSite(c.id, i));
-      return;
+      const result = await routeSite(c.id, owner && url.searchParams.get('cache') === 'bypass');
+      if (!result.body) return plain(res,503,'تعذّر المصدر المحلي الأساسي والاحتياطي');
+      res.setHeader('x-lab-origin',result.origin);
+      res.setHeader('x-lab-cache',result.cache);
+      return html(res,200,result.body);
     }
 
     // Local measurements for the data path (synthetic services only).
