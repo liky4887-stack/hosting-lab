@@ -1,7 +1,7 @@
 name: Hosting Lab checks
 on:
   push:
-    branches: ['main', 'feat/tenant-operations']
+    branches: ['main', 'feat/tenant-operations', 'feat/provider-status-monitor']
   pull_request:
     branches: ['main']
 permissions:
@@ -19,4 +19,5 @@ jobs:
           node-version: '22'
       - run: node test.mjs
       - run: node --test test-operations.mjs
+      - run: node --test test-provider.mjs
       - run: node ui/test-ui.mjs

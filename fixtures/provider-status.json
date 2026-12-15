@@ -1,0 +1,20 @@
+{
+  "generatedAt": 1797329949,
+  "maxAgeSeconds": 180,
+  "publicationFresh": true,
+  "components": [
+    { "id": "site", "nameEn": "Website", "nameIt": "Sito pubblico", "scope": "http", "status": "operational", "source": "probe", "checkedAt": 1797329915.7, "latencyMs": 78, "message": null },
+    { "id": "panel", "nameEn": "Panel frontend", "nameIt": "Pannello", "scope": "http", "status": "operational", "source": "probe", "checkedAt": 1797329915.7, "latencyMs": 106, "message": null },
+    { "id": "api", "nameEn": "Platform API", "nameIt": "API", "scope": "http", "status": "operational", "source": "probe", "checkedAt": 1797329915.7, "latencyMs": 112, "message": null },
+    { "id": "login", "nameEn": "Sign-in configuration", "nameIt": "Accesso", "scope": "configuration", "status": "operational", "source": "probe", "checkedAt": 1797329915.7, "latencyMs": 187, "message": null },
+    { "id": "creation", "nameEn": "Server creation", "nameIt": "Creazione", "scope": "admission", "status": "operational", "source": "probe", "checkedAt": 1797329915.7, "latencyMs": 142, "admission": "capacity", "message": null },
+    { "id": "management", "nameEn": "Server management", "nameIt": "Gestione", "scope": "http", "status": "operational", "source": "probe", "checkedAt": 1797329915.7, "latencyMs": 268, "message": null },
+    { "id": "node-1", "nameEn": "Node 1 · Wings", "nameIt": "Nodo 1 · Wings", "scope": "wings", "status": "operational", "source": "probe", "checkedAt": 1797329915.8, "latencyMs": 131, "message": null },
+    { "id": "node-2", "nameEn": "Node 2 · Wings", "nameIt": "Nodo 2 · Wings", "scope": "wings", "status": "degraded", "source": "probe", "checkedAt": 1797329915.8, "latencyMs": 940, "message": null },
+    { "id": "node-3", "nameEn": "Node 3 · Wings", "nameIt": "Nodo 3 · Wings", "scope": "wings", "status": "retired", "source": "retirement", "checkedAt": null, "latencyMs": null, "message": null }
+  ],
+  "incidents": [
+    { "id": "00000000-0000-0000-0000-000000000001", "createdAt": 1797329000, "title": { "en": "Elevated errors on Node 2", "it": "Errori su Nodo 2" }, "components": ["node-2"], "phase": "monitoring", "impact": "degraded", "startsAt": null, "endsAt": null, "updatedAt": 1797329500, "revision": 1, "updates": [] }
+  ],
+  "history": { "generatedAt": 1797329916.5, "recentEnd": 1797329880, "recentMinutes": 60, "days": [], "recent": [] }
+}

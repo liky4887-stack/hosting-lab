@@ -12,6 +12,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createController } from './controller.mjs';
+import { createProviderStatus } from './provider-status.mjs';
 import { loadAccess, tenantRoute } from './access.mjs';
 import { components, loginPage, operationsPage } from './operations.mjs';
 import { screens } from './ui/screens.mjs';
@@ -828,6 +829,14 @@ const controller = createController({ file: path.join(DATA, 'controller.json'), 
   intervalMs: testController && Number(process.env.LAB_TEST_MONITOR_INTERVAL_MS) || 5000,
   afterStep: testMonitorDelay > 0 ? () => new Promise(resolve => setTimeout(resolve, testMonitorDelay)) : undefined,
 });
+// Live watch of Botkeep's PUBLIC status document (no account, no credentials).
+// Test runs (LAB_TEST_FIXTURES present, even empty) never touch the network:
+// the timer stays off and checks are driven through a local fixture URL.
+const providerStatus = createProviderStatus({
+  file: path.join(DATA, 'provider-status.json'),
+  url: process.env.BOTKEEP_STATUS_URL || undefined,
+  intervalMs: Object.hasOwn(process.env, 'LAB_TEST_FIXTURES') ? 0 : 120_000,
+});
 function controllerCard() {
   const { last_completed: last, current_scan: scan, last_matches_topology: matches, scan_error: scanError, storage_error: storageError } = controller.status();
   const labels = { ok: ['سليم محلياً','badge-ok'], degraded: ['تعذّر الفحص','badge-crit'], not_configured: ['لا توجد خدمة لفحصها','badge-off'] };
@@ -1126,7 +1135,7 @@ async function operationState(cid) {
   const status = controller.status();
   const sweepAt = status.last_completed?.finished_at;
   const fresh = status.last_matches_topology && sweepAt && Date.now() - Date.parse(sweepAt) < 3 * status.interval_ms;
-  return { checks: {origin:origin.health,standby:backup.health,stores:stores.map(s=>s.health)}, last:requests.get(cid) ?? null, bindings:bindings[cid] ?? {},
+  return { checks: {origin:origin.health,standby:backup.health,stores:stores.map(s=>s.health)}, last:requests.get(cid) ?? null, bindings:bindings[cid] ?? {}, provider: providerStatus.view(),
     monitor: status.storage_error || status.scan_error ? 'تعذّر تحديث سجل الفحص' : fresh ? `جولة محفوظة: ${sweepAt}` : 'بانتظار نتيجة حديثة للإعداد الحالي' };
 }
 
@@ -1143,6 +1152,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && ['/lab-ui.css','/operations.css'].includes(url.pathname)) {
       res.writeHead(200, {'content-type':'text/css; charset=utf-8'});
       return res.end(url.pathname === '/lab-ui.css' ? labCss : operationsCss);
+    }
+    // Probe targets for a future HTTPS load balancer / external uptime monitor.
+    // Liveness says only that the process answers; readiness checks the real
+    // local dependencies (access file + latest saved sweep) and fails closed.
+    if (req.method === 'GET' && url.pathname === '/healthz') return json(res, 200, { ok: true });
+    if (req.method === 'GET' && url.pathname === '/readyz') {
+      const s = controller.status();
+      const sweep = !s.storage_error && !s.scan_error && s.last_matches_topology === true &&
+        !!s.last_completed && s.last_completed.results.every(r => r.failed === 0);
+      const ready = access.configured && sweep;
+      return json(res, ready ? 200 : 503, { ready, checks: { access: access.configured, sweep }, at: new Date().toISOString() });
     }
     if (!access.configured) return plain(res,503,'اضبط ملف حسابات المختبر المحلي أولاً');
     if (req.method === 'POST' && (req.headers.origin !== undefined || req.headers.authorization === undefined) &&
@@ -1171,6 +1191,11 @@ const server = http.createServer(async (req, res) => {
         return json(res,200,{ tenant: company ? {id:account,name:company.name} : null, ...scoped, ...(owner ? {monitor:monitor ?? null}: {}) });
       }
       return html(res,200,operationsPage({ company, owner, state, companies:owner ? Object.values(COMPANIES):[] }));
+    }
+    if (url.pathname === '/operations/provider-status/refresh' && req.method === 'POST') {
+      if (!owner) return plain(res,404,'غير موجود');
+      const view = await providerStatus.checkNow();
+      return wantsJson ? json(res,200,{ state: view.state, fresh: view.fresh, generatedAt: view.generatedAt }) : redirect(`/operations${account ? `?account=${account}` : ''}`);
     }
     const bind = url.pathname.match(/^\/operations\/bindings\/([a-z][a-z0-9-]*)\/([a-z0-9-]+)$/);
     if (bind && req.method === 'POST') {
@@ -1397,6 +1422,7 @@ if (process.argv[2] === 'restore') {
 } else {
 await ensureSeed();
 await controller.start();
+await providerStatus.start();
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`hosting-lab listening on http://127.0.0.1:${PORT}/`);
 });
