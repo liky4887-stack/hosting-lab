@@ -22,7 +22,7 @@ async function stop() {
   if (proc?.exitCode === null && proc.signalCode === null) { const exited=once(proc,'exit'); proc.kill(); await exited; }
 }
 async function start(access=accounts) {
-  proc=spawn(process.execPath,['server.mjs'],{env:{...process.env,PORT:String(port),LAB_DATA_DIR:data,LAB_ACCESS_FILE:access,LAB_TEST_FIXTURES:''},stdio:['ignore','pipe','inherit']});
+  proc=spawn(process.execPath,['server.mjs'],{env:{...process.env,PORT:String(port),LAB_DATA_DIR:data,LAB_ACCESS_FILE:access,LAB_DISABLE_PROVIDER_POLL:'1'},stdio:['ignore','pipe','inherit']});
   const timer=setTimeout(()=>proc.kill(),5000);
   try { await Promise.race([once(proc.stdout,'data'), once(proc,'exit').then(()=>{throw new Error('Lab exited before listening');})]); }
   finally { clearTimeout(timer); }
@@ -55,9 +55,9 @@ test('tenant uses own scope only; owner/global routes and tenant mutations fail 
   const page=await (await req('/operations','north',{headers:{accept:'text/html'}})).text();
   assert.match(page,/North Fictional Company/); assert.doesNotMatch(page,/South Fictional Company|<select|<input/);
   assert.equal((await req('/sites/north/','north')).status,200);
-  const denies=['/operations?account=south','/?account=south','/sites/south/','/sites/south/?account=north','/sites/north/?account=south','/sites/north/?cache=bypass','/sites/south%2f','/services/south/db','/services/south/db/api/sample','/services/south/cache','/services/south/cache/api/get/sample','/services/north/cache/api/get/sample','/services/north/metrics','/scaling/north/replica','/checkpoints/north.json.gz','/checkpoints/south.json.gz','/controller/status','/lab/team','/alerts','/infrastructure','/unknown-future-route'];
+  const denies=['/operations?account=south','/?account=south','/sites/south/','/sites/south/?account=north','/sites/north/?account=south','/sites/north/?cache=bypass','/sites/south%2f','/services/south/db','/services/south/db/api/sample','/services/south/cache','/services/south/cache/api/get/sample','/services/north/cache/api/get/sample','/services/north/metrics','/scaling/north/replica','/checkpoints/north.json.gz','/checkpoints/south.json.gz','/controller/status','/adapters/status','/lab/team','/alerts','/infrastructure','/unknown-future-route'];
   for (const url of denies) assert.equal((await req(url,'north')).status,404,url);
-  for (const url of ['/tenants/add','/backup?account=north','/backup?account=south','/provider/slots/store-4/checkpoint?account=south','/provider/slots/store-4/replace?account=south','/services/south/db/api/sample','/services/south/cache/api/set','/services/south/cache/api/counter/sample','/pipeline/run?account=north&kind=cache','/provider/site-origin/switch?account=north','/operations/bindings/north/bot-1','/operations/bindings/south/bot-1']) assert.equal((await post(url,'north',{reference:'sim://fixture/bot'})).status,404,url);
+  for (const url of ['/tenants/add','/backup?account=north','/backup?account=south','/provider/slots/store-4/checkpoint?account=south','/provider/slots/store-4/replace?account=south','/services/south/db/api/sample','/services/south/cache/api/set','/services/south/cache/api/counter/sample','/pipeline/run?account=north&kind=cache','/provider/site-origin/switch?account=north','/operations/bindings/north/bot-1','/operations/bindings/south/bot-1','/adapters/probe']) assert.equal((await post(url,'north',{reference:'sim://fixture/bot'})).status,404,url);
   assert.equal((await state('south')).tenant.id,'south');
 });
 
@@ -147,6 +147,29 @@ test('active origin fails over locally; faults in a single shard do not leak acr
     assert.deepEqual(north.checks.stores,['ok','ok','ok','degraded']);
     assert.deepEqual((await state('owner','south')).checks.stores,['ok','ok','ok','ok']);
   } finally { await fs.writeFile(shard,original); }
+});
+
+test('malformed URL encoding returns 400; corrupt shard shows degraded in DB viewer; binding route accepts JSON', async () => {
+  assert.equal((await req('/services/north/db/api/%E0%A4%A', 'owner')).status, 400);
+  assert.equal((await post('/pipeline/run?account=north&kind=cache', 'owner')).status, 200);
+  assert.equal((await req('/services/north/cache/api/get/%E0', 'owner')).status, 400);
+  const jsonBind = await req('/operations/bindings/north/bot-2', 'owner', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ reference: 'sim://fixture/north-bot-2-json' }),
+  });
+  assert.equal(jsonBind.status, 200);
+  assert.equal((await state('owner', 'north')).bindings['bot-2'], 'sim://fixture/north-bot-2-json');
+  const shard = path.join(data, 'db', 'north', 'store-1.json');
+  const original = await fs.readFile(shard);
+  try {
+    await fs.writeFile(shard, '{corrupt');
+    const htmlPage = await (await req('/services/north/db', 'owner', { headers: { accept: 'text/html' } })).text();
+    assert.match(htmlPage, /متعذّر القراءة/);
+    assert.match(htmlPage, /متدهور/);
+  } finally {
+    await fs.writeFile(shard, original);
+  }
 });
 
 test('no access config does not enable a guest or synthetic admin',async()=>{

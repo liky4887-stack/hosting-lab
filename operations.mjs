@@ -26,10 +26,11 @@ function providerStatusCard(p, owner) {
   const staleNote = p.state === 'stale' ? `<p role="status">الوثيقة أقدم من عمرها المعلن، فتُعرض كبيانات قديمة لا كحالة سليمة.</p>` : '';
   const fetchNote = p.lastFetchOk === false && p.state !== 'stale' ? `<p role="status">تعذّر تحديث الحالة الآن؛ المعروض آخر وثيقة صالحة (${esc(agoMinutes(p.snapshotAgeMs))}).</p>` : '';
   const pubNote = p.publicationFresh === false ? `<p>تحديثات الفريق على صفحة الحالة قديمة حسب إعلان المصدر نفسه؛ تفاصيل البلاغات قد لا تكون حديثة.</p>` : '';
+  const storageNote = p.storageError ? `<p role="status">تعذّر حفظ آخر لقطة حالة محلياً (provider-status.json)؛ قد لا تصمد بعد إعادة التشغيل.</p>` : '';
   return card('Botkeep · الحالة العامة المباشرة', `
     <p>مصدر عام بدون حساب: <bdi dir="ltr">status.botkeep.cloud</bdi>. آخر وثيقة: <time dir="ltr" datetime="${esc(p.generatedAt ?? '')}">${esc(p.generatedAt ?? 'غير معروف')}</time> (${esc(agoMinutes(p.snapshotAgeMs))}).
     <span class="pill ${providerPill[p.state] ?? ''}">${esc(providerLabels[p.state] ?? p.state)}</span></p>
-    ${staleNote}${fetchNote}${pubNote}
+    ${staleNote}${fetchNote}${pubNote}${storageNote}
     <div class="op-route">${rows}${pout(nodesOk === nodes.length ? 'operational' : 'degraded', `عقد الاستضافة`, `${ar(nodesOk)} من ${ar(nodes.length)} سليمة حسب بلاغ المزوّد`)}</div>
     ${p.unverified ? `<p>خانات بلا بيانات مؤكدة لدى المصدر: ${ar(p.unverified)} — لا تُحسب سليمة ولا تعطّل التقييم العام.</p>` : ''}
     ${p.incidents.length ? `<p>بلاغات نشطة معلنة: ${ar(p.incidents.length)} — ${p.incidents.map(i => esc(i.title)).join('، ')}</p>` : '<p>لا بلاغات نشطة معلنة في آخر وثيقة.</p>'}
@@ -60,6 +61,12 @@ function performanceCard(samples) {
   }).join('');
   return card('قياس تأخير الموقع',`<p>حتى ١٢٠ طلباً حديثاً لكل مسار. ‏p95 هو زمن لم تتجاوزه ٩٥٪ من هذه الطلبات. القياس محلي داخل الخادم ويبدأ من جديد عند إعادة التشغيل.</p>${rows ? `<div class="op-route">${rows}</div>` : '<small>لا توجد عينات بعد. افتح الموقع لتسجيل أول طلب.</small>'}`);
 }
+function adaptersCard(adapters) {
+  if (!adapters?.slots?.length) return '';
+  const modeLabel = m => ({ 'local-json': 'JSON محلي', 'local-files': 'ملفات محلية', 'env-http': 'HTTP من البيئة' })[m] ?? m;
+  const rows = adapters.slots.map(s => `<article class="op-step"><strong>${esc(s.slot === 'site-host' ? 'استضافة الموقع' : components[s.slot.replace('store-', 'db-')] ?? s.slot)}</strong><span class="pill ${s.mode === 'env-http' ? 'selected' : ''}">${esc(modeLabel(s.mode))}</span><small>${s.originHost ? `مضيف: <bdi dir="ltr">${esc(s.originHost)}</bdi>` : 'تشغيل محلي افتراضي'}${s.mode === 'env-http' ? ` · مفتاح: ${s.authConfigured ? 'مضبوط بالبيئة' : 'غير مضبوط'}` : ''}</small></article>`).join('');
+  return card('محوّلات الاتصال (بلا أسرار)', `<p>وضع قواعد البيانات: <bdi dir="ltr">${esc(adapters.dbMode)}</bdi> · وضع الاستضافة: <bdi dir="ltr">${esc(adapters.hostMode)}</bdi>. تُقرأ العناوين والمفاتيح من متغيرات البيئة فقط ولا تُعرض أو تُحفظ في الملفات.</p><div class="op-route">${rows}</div>`);
+}
 export function operationsPage({company, companies, owner, state}) {
   const cid = company?.id;
   const picker = owner ? `<form class="op-actions" method="get" action="/operations"><label>الشركة <select name="account" required>${companies.map(c=>`<option value="${esc(c.id)}" ${cid===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label><button class="button">عرض</button></form>${btn('لوحة المالك', `/${cid ? `?account=${cid}`:''}`)}`:'<span class="pill">حساب شركة · قراءة فقط</span>';
@@ -73,5 +80,6 @@ export function operationsPage({company, companies, owner, state}) {
   const rows = Object.entries(components).map(([slot,label])=>`<div class="op-binding"><label${owner?` for="ref-${slot}"`:''}>${label}</label>${owner ? `<form class="op-actions" method="post" action="/operations/bindings/${cid}/${slot}"><input id="ref-${slot}" name="reference" maxlength="56" dir="ltr" value="${esc(bindings[slot] ?? '')}" placeholder="sim://fixture/example"><button class="button">حفظ</button></form>` : `<code>${esc(bindings[slot] ?? 'غير مربوط')}</code>`}</div>`).join('');
   const inventory = card('خريطة الربط للشركة',`<p>٤ بوتات · ٤ قواعد · موقع · موزّع · موازن. مراجع وهمية للتوثيق فقط، لا تشغّل أو تغيّر أي خدمة.${owner?' الحقل الفارغ يزيل المرجع.':''}</p><div class="op-bindings">${rows}</div>`);
   const provider = providerStatusCard(state.provider, owner);
-  return layout(title,detail,actions,content+(owner ? recoveryCard(cid,state.recovery)+performanceCard(state.performance) : '')+stores+inventory+provider);
+  const adaptersSection = owner ? adaptersCard(state.adapters) : '';
+  return layout(title,detail,actions,content+(owner ? recoveryCard(cid,state.recovery)+performanceCard(state.performance) : '')+stores+inventory+adaptersSection+provider);
 }

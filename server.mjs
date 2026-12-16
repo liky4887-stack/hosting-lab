@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { createController } from './controller.mjs';
 import { createProviderStatus } from './provider-status.mjs';
 import { loadAccess, tenantRoute } from './access.mjs';
+import { loadAdaptersFromEnv } from './adapters.mjs';
 import { components, loginPage, operationsPage } from './operations.mjs';
 import { screens } from './ui/screens.mjs';
 import { renderScreen } from './ui/view.mjs';
@@ -31,6 +32,7 @@ const MAX_BODY = 64 * 1024;
 const operationsCss = await fs.readFile(new URL('./operations.css', import.meta.url), 'utf8');
 const allowedHost = `127.0.0.1:${PORT}`;
 const access = process.argv[2] === 'restore' ? null : await loadAccess(process.env.LAB_ACCESS_FILE);
+const adapters = process.argv[2] === 'restore' ? null : loadAdaptersFromEnv(process.env);
 const requests = new Map();
 const routingLabel = i => `origin-${i+1}`;
 
@@ -408,14 +410,16 @@ async function loadSiteContent(cid, bypass = false) {
   m.last_ms = Math.round((performance.now() - t0) * 100) / 100;
   return { docs, source, ms: m.last_ms, store: 'المخازن الأربعة' };
 }
-async function serveSite(cid, originIndex = 0) {
-  const services = await getServices(cid);
-  const shell = await fs.readFile(siteFile(cid, originIndex), 'utf8');
-  if (services.db) {
-    const data = await inCapacity(cid, () => loadSiteContent(cid));
-    return shell.replace('<!--LAB_CONTENT-->', () => renderSiteContent(data));
-  }
-  return shell;
+async function injectSiteContent(shell, cid, bypass = false) {
+  const queuedAt = performance.now();
+  const data = await inCapacity(cid, () => {
+    const queueMs = Math.round((performance.now() - queuedAt) * 100) / 100;
+    return loadSiteContent(cid, bypass).then(result => ({ ...result, queueMs }));
+  });
+  return {
+    data,
+    html: shell.replace('<!--LAB_CONTENT-->', () => renderSiteContent(data)),
+  };
 }
 
 async function routeSite(cid, bypass) {
@@ -444,15 +448,12 @@ async function routeSite(cid, bypass) {
     trace.cache = 'disabled'; trace.distributor = 'not_configured'; trace.status = 200;
     return finish(shell);
   }
-  const queuedAt = performance.now();
-  const data = await inCapacity(cid, () => {
-    trace.queueMs = Math.round((performance.now()-queuedAt)*100)/100;
-    return loadSiteContent(cid,bypass);
-  });
+  const { data, html } = await injectSiteContent(shell, cid, bypass);
+  trace.queueMs = data.queueMs;
   trace.cache = bypass ? 'bypass' : data.source === 'cache' ? 'hit' : 'miss';
   trace.distributor = data.source === 'cache' ? 'not_tested' : data.source === 'degraded' ? 'degraded' : 'ok';
   trace.status = 200; // Existing site contract: visible fallback without stale content on shard failure.
-  return finish(shell.replace('<!--LAB_CONTENT-->', () => renderSiteContent(data)));
+  return finish(html);
 }
 
 // ------------------------------------------------------------------ pipeline
@@ -620,21 +621,22 @@ async function switchSiteOrigin(cid) {
 // Replace the simulated web-host account binding. The four database slot
 // mappings, generations, origins and the site's local address stay untouched.
 async function replaceSiteHostBinding(input) {
-  const p = await readProvider();
-  const address = validateBindingAddress(input, p.site_host.binding?.address);
-  // Verify every active tenant site is servable before the mapping moves.
-  const reg = await readRegistry();
-  for (const cid of Object.keys(reg.accounts).filter((id) => COMPANIES[id])) await fs.access(siteFile(cid, currentOriginIndex(p, cid)));
-  const run = { slot: 'site-host', binding_address: address, finished_at: new Date().toISOString() };
-  await withLock('provider', async () => {
+  return withLock('provider', async () => {
     const current = await readProvider();
+    const address = validateBindingAddress(input, current.site_host.binding?.address);
+    // Verify every active tenant site is servable before the mapping moves.
+    const reg = await readRegistry();
+    for (const cid of Object.keys(reg.accounts).filter((id) => COMPANIES[id])) {
+      await fs.access(siteFile(cid, currentOriginIndex(current, cid)));
+    }
+    const run = { slot: 'site-host', binding_address: address, finished_at: new Date().toISOString() };
     current.site_host.binding = { address, updated_at: run.finished_at };
     current.site_host.started_at = run.finished_at;
     current.site_host.usage = { ram: 9, disk: 5 };
     current.swaps = [run, ...current.swaps].slice(0, 20);
     await writeProvider(current);
+    return run;
   });
-  return run;
 }
 
 async function currentOrigin(cid) {
@@ -739,7 +741,9 @@ async function createBackup(cid) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dest = path.join(backupsDir(cid), stamp);
   await fs.mkdir(dest, { recursive: true });
-  const rendered = await serveSite(cid, await currentOrigin(cid)); // snapshot what the site serves now
+  const services = await getServices(cid);
+  const shell = await fs.readFile(siteFile(cid, await currentOrigin(cid)), 'utf8');
+  const rendered = services.db ? (await injectSiteContent(shell, cid)).html : shell; // snapshot what the site serves now
   await fs.writeFile(path.join(dest, 'index.html'), rendered, 'utf8');
   const meta = {
     id: stamp,
@@ -761,7 +765,7 @@ async function ensureSeed() {
 }
 
 // ------------------------------------------------------------------ rendering
-const esc = (s) => String(s).replace(/[&<>"]/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
+const esc = (s) => String(s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 
 function meter(label, pct) {
   return `<div class="meter">
@@ -839,23 +843,23 @@ async function monitorProbe(slot, ctx) {
   return { health: failed ? 'degraded' : targets.length ? 'ok' : 'not_configured',
     checked: targets.length, failed, generation: site ? null : ctx.generations[slot] };
 }
-const testController = process.env.LAB_TEST_FIXTURES === '1';
-const testMonitorDelay = testController && Number(process.env.LAB_TEST_MONITOR_STEP_MS);
+const testFixtures = process.env.LAB_TEST_FIXTURES === '1';
+const testMonitorDelay = testFixtures && Number(process.env.LAB_TEST_MONITOR_STEP_MS);
 const controller = createController({ file: path.join(DATA, 'controller.json'), write: atomicJson,
   slots: infrastructureSlots.map(([slot]) => slot), scope: monitorScope, probe: monitorProbe,
-  intervalMs: testController && Number(process.env.LAB_TEST_MONITOR_INTERVAL_MS) || 5000,
+  intervalMs: testFixtures && Number(process.env.LAB_TEST_MONITOR_INTERVAL_MS) || 5000,
   afterStep: testMonitorDelay > 0 ? () => new Promise(resolve => setTimeout(resolve, testMonitorDelay)) : undefined,
 });
 // Live watch of Botkeep's PUBLIC status document (no account, no credentials).
 // Normal runs always use the fixed public URL built into provider-status.mjs;
-// BOTKEEP_STATUS_URL is honored only in test runs (LAB_TEST_FIXTURES present),
-// which never touch the network and drive checks through a local fixture URL.
-const testRun = Object.hasOwn(process.env, 'LAB_TEST_FIXTURES');
+// BOTKEEP_STATUS_URL is honored only when LAB_TEST_FIXTURES=1. Polling can be
+// silenced independently in offline tests with LAB_DISABLE_PROVIDER_POLL=1.
+const disableProviderPoll = testFixtures || process.env.LAB_DISABLE_PROVIDER_POLL === '1';
 const providerStatus = createProviderStatus({
   file: path.join(DATA, 'provider-status.json'),
-  url: testRun ? process.env.BOTKEEP_STATUS_URL || undefined : undefined,
-  intervalMs: testRun ? 0 : 120_000,
-  minIntervalMs: testRun && process.env.LAB_TEST_PROVIDER_MIN_INTERVAL_MS ? Number(process.env.LAB_TEST_PROVIDER_MIN_INTERVAL_MS) : 30_000,
+  url: testFixtures ? process.env.BOTKEEP_STATUS_URL || undefined : undefined,
+  intervalMs: disableProviderPoll ? 0 : 120_000,
+  minIntervalMs: testFixtures && process.env.LAB_TEST_PROVIDER_MIN_INTERVAL_MS ? Number(process.env.LAB_TEST_PROVIDER_MIN_INTERVAL_MS) : 30_000,
 });
 function controllerCard() {
   const { last_completed: last, current_scan: scan, last_matches_topology: matches, scan_error: scanError, storage_error: storageError } = controller.status();
@@ -1044,9 +1048,20 @@ async function renderLab(id, activeId, extra='') {
 async function renderDbPage(cid) {
   const c = COMPANIES[cid];
   const storeRows = [];
+  let hasError = false;
   const provider = await readProvider();
   for (const s of DB_STORES) {
-    const data = await dbRead(cid, s, provider.slots[s].generation).catch(() => ({ collections: {} }));
+    let data, failed = false;
+    try { data = await dbRead(cid, s, provider.slots[s].generation); }
+    catch { failed = true; hasError = true; }
+    if (failed) {
+      storeRows.push(`<tr>
+        <td><code>${STORE_LABELS[s]}</code></td>
+        <td><span class="badge badge-crit">متعذّر القراءة</span></td>
+        <td>—</td>
+      </tr>`);
+      continue;
+    }
     const collections = Object.entries(data.collections);
     const names = collections.map(([n]) => n).join('، ');
     const last = collections.flatMap(([, docs]) => docs).pop();
@@ -1060,7 +1075,7 @@ async function renderDbPage(cid) {
   <section class="card">
     <div class="row-between">
       <div><h2>مخازن بيانات ${esc(c.name)}</h2><div class="sub">أربعة ملفات JSON محلية على هذا الجهاز — محاكاة لأربع قواعد بيانات تجريبية</div></div>
-      <span class="status">يعمل</span>
+      <span class="status">${hasError ? 'متدهور' : 'يعمل'}</span>
     </div>
     <table>
       <thead><tr><th>المخزن</th><th>المجموعات</th><th>آخر سجل</th></tr></thead>
@@ -1126,6 +1141,12 @@ function readBody(req) {
   });
 }
 
+function safeDecodeParam(raw) {
+  if (raw === undefined) return undefined;
+  try { return decodeURIComponent(raw); }
+  catch { throw error(400, 'مسار الطلب غير صالح'); }
+}
+
 const json = (res, status, obj) => {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(obj));
@@ -1188,11 +1209,15 @@ const server = http.createServer(async (req, res) => {
         Date.now() - Date.parse(s.last_completed.finished_at) < 3 * s.interval_ms;
       // A persisted journal alone is never enough: a sweep must have completed
       // in THIS process, against the live topology, and recently.
+      const results = s.last_completed?.results ?? [];
+      const configuredSlots = results.filter(r => r.health !== 'not_configured').length;
+      const notConfiguredSlots = results.length - configuredSlots;
       const sweep = !s.storage_error && !s.scan_error && s.completed_this_process === true &&
-        topologyMatch && sweepFresh && s.last_completed.results.every(r => r.failed === 0);
+        topologyMatch && sweepFresh && results.every(r => r.failed === 0);
       const ready = access.configured && sweep;
       return json(res, ready ? 200 : 503, { ready,
         checks: { access: access.configured, sweep, sweepFresh, topology: topologyMatch },
+        configuredSlots, notConfiguredSlots,
         at: new Date().toISOString() });
     }
     if (!access.configured) return plain(res,503,'اضبط ملف حسابات المختبر المحلي أولاً');
@@ -1220,12 +1245,23 @@ const server = http.createServer(async (req, res) => {
       if (state && owner) {
         state.recovery = {...recovery.view(account),available:Boolean((await getServices(account)).db)};
         state.performance = performanceView(account);
+        state.adapters = adapters.summary();
       }
       if (wantsJson) {
         const {monitor,...scoped} = state ?? {};
         return json(res,200,{ tenant: company ? {id:account,name:company.name} : null, ...scoped, ...(owner ? {monitor:monitor ?? null}: {}) });
       }
       return html(res,200,operationsPage({ company, owner, state, companies:owner ? Object.values(COMPANIES):[] }));
+    }
+    if (url.pathname === '/adapters/status') {
+      if (!owner) return plain(res,404,'غير موجود');
+      if (req.method !== 'GET') return plain(res,405,'للقراءة فقط');
+      return json(res,200,adapters.summary());
+    }
+    if (url.pathname === '/adapters/probe') {
+      if (!owner) return plain(res,404,'غير موجود');
+      if (req.method !== 'POST') return plain(res,405,'طريقة غير مدعومة');
+      return json(res,200,await adapters.probeAll());
     }
     if (url.pathname === '/operations/provider-status/refresh' && req.method === 'POST') {
       if (!owner) return plain(res,404,'غير موجود');
@@ -1236,7 +1272,15 @@ const server = http.createServer(async (req, res) => {
     if (bind && req.method === 'POST') {
       const [,cid,slot] = bind;
       if (!owner || !COMPANIES[cid] || !Object.hasOwn(components,slot)) return plain(res,404,'غير موجود');
-      const reference = new URLSearchParams(await readBody(req)).get('reference');
+      const raw = await readBody(req);
+      let data;
+      try {
+        data = (req.headers['content-type'] ?? '').includes('application/json')
+          ? JSON.parse(raw || '{}')
+          : Object.fromEntries(new URLSearchParams(raw));
+      } catch { throw error(400, 'الطلب غير صالح'); }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw error(400, 'الطلب غير صالح');
+      const reference = typeof data.reference === 'string' ? data.reference : null;
       if (reference === null || reference !== '' && !/^sim:\/\/fixture\/[a-z0-9][a-z0-9-]{0,39}$/.test(reference)) return plain(res,400,'تُقبل مراجع sim://fixture/ الوهمية فقط');
       await withLock('tenant-binding-map',async () => {
         const all = await tenantBindings();
@@ -1408,7 +1452,7 @@ const server = http.createServer(async (req, res) => {
     const dbMatch = url.pathname.match(/^\/services\/([a-z][a-z0-9-]*)\/db(?:\/api\/([^/]+))?\/?$/);
     if (dbMatch) {
       const [, cid, rawCollection] = dbMatch;
-      const collection = rawCollection ? decodeURIComponent(rawCollection) : undefined;
+      const collection = safeDecodeParam(rawCollection);
       if (!COMPANIES[cid]) return plain(res, 404, 'حساب غير معروف');
       const services = await getServices(cid);
       if (!services.db) return plain(res, 404, 'خدمة قاعدة البيانات غير موجودة — شغّل خط الأنابيب أولاً');
@@ -1438,7 +1482,7 @@ const server = http.createServer(async (req, res) => {
     const cacheMatch = url.pathname.match(/^\/services\/([a-z][a-z0-9-]*)\/cache(?:\/api\/(set|get|counter)(?:\/([^/]+))?)?\/?$/);
     if (cacheMatch) {
       const [, cid, op, rawKey] = cacheMatch;
-      const key = rawKey ? decodeURIComponent(rawKey) : undefined;
+      const key = safeDecodeParam(rawKey);
       if (!COMPANIES[cid]) return plain(res, 404, 'حساب غير معروف');
       const services = await getServices(cid);
       if (!services.cache) return plain(res, 404, 'خدمة الذاكرة المؤقتة غير موجودة — شغّل خط الأنابيب أولاً');

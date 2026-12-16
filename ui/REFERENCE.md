@@ -26,7 +26,7 @@ Original server-rendered markup and CSS, based on the layout of the 36 Fieldday 
 | 20 | Reports | `/lab/reports` | Metric cards and grouped measurements | No invented time series, data from current process only |
 | 21 | Activity | `/lab/activity` | Feed plus alert-source rail | Present alerts and most recent run, no notification settings |
 | 22 | Settings | `/lab/settings` | Narrow settings rail and two-up grouped settings | Existing verified local binding flows; no provider login |
-| 23 | Sign in | `/lab/sign-in` | Two-panel design with brand and dark side panel | No credential fields or actual authentication |
+| 23 | Sign in | `/lab/sign-in` | Two-panel design with brand and dark side panel | Mock screen only (no credential fields); real key-based auth on the local server lives at `/session/login` (`access.mjs`) |
 | 24 | Onboarding | `/lab/onboarding` | Step strip, form area and setup summary | Real local company and pipeline actions only |
 | 25 | Book online | `/lab/booking` | Wide heading, local service chooser and action panel | No appointment or provider inventory |
 | 26 | Pay invoice | `/lab/pay` | Large primary number and secondary action panel | Company archive download, no payment field |
@@ -43,4 +43,4 @@ Original server-rendered markup and CSS, based on the layout of the 36 Fieldday 
 
 `/infrastructure` still renders the Settings screen and serves the same JSON; `/alerts` still renders Activity and serves the same JSON. `/controller/status`, service APIs, POST handlers, files and customer-hosted pages are unchanged. Experimental operator routes never affect live resources. New public output uses only deliberately fictional fixture content; it does not import the server or access its data.
 
-Run: `node test.mjs` for the existing operations including controller restart, and `node ui/test-ui.mjs` for all rendered screen IDs, link targets, HTML escaping and absence of public server references. `node ui/public-build.mjs NEW_DIRECTORY` builds the 36 empty/default pages and duplicate 36 pages with opt-in sample data. For this project's existing public deployment, preserve the existing `storefront.html` and `.nojekyll` as separately managed files. Do not deploy the private repository.
+Run: `node test.mjs`, `node --test test-operations.mjs`, `node --test test-provider.mjs`, `node --test test-recovery.mjs`, `node --test test-adapters.mjs`, and `node ui/test-ui.mjs` for all rendered screen IDs, link targets, HTML escaping and absence of public server references. `node ui/public-build.mjs NEW_DIRECTORY` builds the 36 empty/default pages and duplicate 36 pages with opt-in sample data. For this project's existing public deployment, preserve the existing `storefront.html` and `.nojekyll` as separately managed files. Do not deploy the private repository.
