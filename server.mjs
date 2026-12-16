@@ -11,6 +11,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import './env.mjs';
 import { DB_STORES, expandPartitions, partitionForDisk, routeStore, validateRecords } from './shard-format.mjs';
 import { encodeCheckpoint, MAX_CHECKPOINT_BYTES } from './checkpoint-codec.mjs';
 import { createRecoveryJobs } from './recovery-jobs.mjs';
@@ -20,6 +21,9 @@ import { createController } from './controller.mjs';
 import { createProviderStatus } from './provider-status.mjs';
 import { loadAccess, tenantRoute } from './access.mjs';
 import { loadAdaptersFromEnv } from './adapters.mjs';
+import { isShardConfigured, loadShardData, saveShardData, insertShardRecord, shardStamp, getRedis } from './db.mjs';
+const redisEnabled = () => Boolean(process.env.REDIS_URL) && process.env.LAB_TEST_FIXTURES !== '1' && process.env.NODE_ENV !== 'test';
+const storeNumber = (slot) => Number(String(slot).split('-')[1]);
 import { components, loginPage, operationsPage } from './operations.mjs';
 import { screens } from './ui/screens.mjs';
 import { renderScreen } from './ui/view.mjs';
@@ -99,7 +103,7 @@ const backupsDir = (cid) => path.join(DATA, 'backups', cid);
 const siteFile = (cid, origin = 0) => path.join(DATA, 'sites', cid, `origin-${origin + 1}.html`);
 // Four named data stores per account, standing in for the four database
 // slots of the trial layout. Each store is one local JSON file.
-const STORE_LABELS = { 'store-1': 'مخزن-١', 'store-2': 'مخزن-٢', 'store-3': 'مخزن-٣', 'store-4': 'مخزن-٤' };
+const STORE_LABELS = { 'store-1': 'مخزن-١', 'store-2': 'مخزن-٢', 'store-3': 'مخزن-٣', 'store-4': 'مخزن-٤', 'store-5': 'مخزن-٥' };
 const dbFile = (cid, store, generation = 1) => path.join(DATA, 'db', cid, generation === 1 ? `${store}.json` : `${store}.g${generation}.json`);
 const atomicJson = async (file, value) => {
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -117,7 +121,7 @@ const registryFile = () => path.join(DATA, 'registry.json');
 // tenants whose data is partitioned per account inside each slot's files.
 // Replacing a slot swaps our provider-side account; tenant data resumes
 // from the slot's last checkpoint. All metadata below is simulated.
-const PROVIDER_SLOTS = DB_STORES.map((store, i) => ({ store, label: `قاعدة بيانات ${['١', '٢', '٣', '٤'][i]}` }));
+const PROVIDER_SLOTS = DB_STORES.map((store, i) => ({ store, label: `قاعدة بيانات ${['١', '٢', '٣', '٤', '٥'][i] ?? String(i + 1)}` }));
 const TRIAL_DAYS = 30;
 // Synthetic seed: one slot near expiry (store-1, 3 days left), one under
 // simulated memory pressure (store-2, 88% RAM) so alert states are visible.
@@ -126,6 +130,7 @@ const SLOT_SEED = {
   'store-2': { days_ago: 10, ram: 88, disk: 47 },
   'store-3': { days_ago: 2, ram: 55, disk: 21 },
   'store-4': { days_ago: 15, ram: 23, disk: 62 },
+  'store-5': { days_ago: 5, ram: 60, disk: 40 },
 };
 // Synthetic site-hosting accounts of our own company. The site's address in
 // the lab stays the same whichever origin account serves it.
@@ -222,7 +227,11 @@ async function getServices(cid) {
 // Tiny file-backed JSON document stores per account. They stand in for real
 // database services so the panel flow can be tested without any provisioning.
 async function dbRead(cid, store, generation, month) {
-  const data = expandPartitions(JSON.parse(await fs.readFile(dbFile(cid, store, generation), 'utf8')), month);
+  const n = storeNumber(store);
+  const raw = isShardConfigured(n)
+    ? await loadShardData(n, cid, generation)
+    : JSON.parse(await fs.readFile(dbFile(cid, store, generation), 'utf8'));
+  const data = expandPartitions(raw, month);
   validateRecords(data, store);
   return data;
 }
@@ -235,20 +244,25 @@ async function readCollection(cid, collection, provider, month) {
   return { missing, docs: results.flatMap(r => r.status === 'fulfilled' ? r.value : []).sort((a,b) => a.id.localeCompare(b.id)) };
 }
 const versions = new Map();
-function invalidateContent(cid) {
+async function invalidateContent(cid) {
   versions.set(cid, (versions.get(cid) ?? 0) + 1);
-  cacheNs(cid).delete(SITE_CACHE_KEY);
+  await cacheDelete(cid, SITE_CACHE_KEY);
 }
 async function dbAddDoc(cid, collection, doc) {
   const stored = { ...doc, id: randomUUID(), created_at: doc.created_at ?? new Date().toISOString() };
   const store = routeStore(collection, stored.id);
+  const n = storeNumber(store);
   await withLock(`slot:${store}`, async () => {
     const generation = (await readProvider()).slots[store].generation;
-    const data = await dbRead(cid, store, generation);
-    const docs = Object.hasOwn(data.collections, collection) ? data.collections[collection] : [];
-    Object.defineProperty(data.collections, collection, { value: [...docs, stored], writable: true, enumerable: true, configurable: true });
-    await atomicJson(dbFile(cid, store, generation), partitionForDisk(data));
-    if (collection === SITE_COLLECTION) invalidateContent(cid);
+    if (isShardConfigured(n)) {
+      await insertShardRecord(n, cid, generation, collection, stored);
+    } else {
+      const data = await dbRead(cid, store, generation);
+      const docs = Object.hasOwn(data.collections, collection) ? data.collections[collection] : [];
+      Object.defineProperty(data.collections, collection, { value: [...docs, stored], writable: true, enumerable: true, configurable: true });
+      await atomicJson(dbFile(cid, store, generation), partitionForDisk(data));
+    }
+    if (collection === SITE_COLLECTION) await invalidateContent(cid);
   });
   if (collection === SITE_COLLECTION) await queueSiteReplica(cid);
   return { stored, store };
@@ -309,11 +323,22 @@ function cacheNs(cid) {
   if (!caches.has(cid)) caches.set(cid, new Map());
   return caches.get(cid);
 }
-function cacheSet(cid, key, value, ttlMs = 60000) {
+async function cacheSet(cid, key, value, ttlMs = 60000) {
+  if (redisEnabled()) {
+    const r = await getRedis();
+    await r.set(`lab:${cid}:cache:${key}`, JSON.stringify(value ?? null), { PX: ttlMs });
+    return { key, ttl_ms: ttlMs };
+  }
   cacheNs(cid).set(key, { value, expiresAt: Date.now() + ttlMs });
   return { key, ttl_ms: ttlMs };
 }
-function cacheGet(cid, key) {
+async function cacheGet(cid, key) {
+  if (redisEnabled()) {
+    const r = await getRedis();
+    const v = await r.get(`lab:${cid}:cache:${key}`);
+    if (v === null) return { hit: false };
+    try { return { hit: true, value: JSON.parse(v) }; } catch { return { hit: true, value: v }; }
+  }
   const ns = cacheNs(cid);
   const hit = ns.get(key);
   if (!hit) return { hit: false };
@@ -323,6 +348,14 @@ function cacheGet(cid, key) {
   }
   return { hit: true, value: hit.value };
 }
+async function cacheDelete(cid, key) {
+  if (redisEnabled()) {
+    const r = await getRedis();
+    await r.del(`lab:${cid}:cache:${key}`);
+    return;
+  }
+  cacheNs(cid).delete(key);
+}
 // Coordination demo: increment a named counter inside a per-account mutex.
 function withLock(cid, fn) {
   const prev = locks.get(cid) ?? Promise.resolve();
@@ -331,6 +364,11 @@ function withLock(cid, fn) {
   return next;
 }
 async function cacheBump(cid, name) {
+  if (redisEnabled()) {
+    const r = await getRedis();
+    const value = await r.incr(`lab:${cid}:counter:${name}`);
+    return { name, value };
+  }
   return withLock(cid, () => {
     if (!counters.has(cid)) counters.set(cid, new Map());
     const m = counters.get(cid);
@@ -339,7 +377,6 @@ async function cacheBump(cid, name) {
     return { name, value: n };
   });
 }
-
 // ---------------------------------------------------------- site data path
 // End-to-end wiring demo: once a database service exists, the hosted site
 // reads its content from the account's simulated database through the
@@ -387,12 +424,18 @@ async function loadSiteContent(cid, bypass = false) {
   const v = versions.get(cid) ?? 0;
   const provider = await readProvider();
   const identity = DB_STORES.map(store => provider.slots[store].generation).join(':');
-  const prior = bypass ? {hit:false} : cacheGet(cid, SITE_CACHE_KEY);
+  const prior = bypass ? {hit:false} : await cacheGet(cid, SITE_CACHE_KEY);
   for (const store of DB_STORES) m.routes[store] = (m.routes[store] ?? 0) + 1;
   // Check every shard before serving a cached aggregate. Reads use a
   // single generation map so an in-flight switch never mixes generations.
-  const health = bypass ? [] : await Promise.allSettled(DB_STORES.map(store => fs.stat(dbFile(cid, store, provider.slots[store].generation))));
-  const stamps = health.length === DB_STORES.length && health.every(r => r.status === 'fulfilled') ? health.map(r => `${r.value.ino}:${r.value.mtimeMs}:${r.value.size}`).join(':') : null;
+  const health = bypass ? [] : await Promise.allSettled(DB_STORES.map(async (store) => {
+    const generation = provider.slots[store].generation;
+    const n = storeNumber(store);
+    if (isShardConfigured(n)) return await shardStamp(n, cid, generation);
+    const st = await fs.stat(dbFile(cid, store, generation));
+    return `${st.ino}:${st.mtimeMs}:${st.size}`;
+  }));
+  const stamps = health.length === DB_STORES.length && health.every(r => r.status === 'fulfilled') ? health.map(r => r.value).join(':') : null;
   let source, docs;
   if (stamps && prior.hit && prior.value.identity === identity && prior.value.stamps === stamps && v === (versions.get(cid) ?? 0)) {
     source = 'cache'; docs = prior.value.docs; m.cache_hits++;
@@ -404,7 +447,7 @@ async function loadSiteContent(cid, bypass = false) {
     for (const store of combined.missing) m.failures[store] = (m.failures[store] ?? 0) + 1;
     source = combined.missing.length ? 'degraded' : 'db';
     docs = source === 'degraded' ? [] : combined.docs;
-    if (source === 'db' && stamps && v === (versions.get(cid) ?? 0) && Buffer.byteLength(JSON.stringify(docs)) <= CAPACITY[capacityFor(cid).tier].ram) cacheSet(cid, SITE_CACHE_KEY, { docs, identity, stamps }, SITE_CACHE_TTL);
+    if (source === 'db' && stamps && v === (versions.get(cid) ?? 0) && Buffer.byteLength(JSON.stringify(docs)) <= CAPACITY[capacityFor(cid).tier].ram) await cacheSet(cid, SITE_CACHE_KEY, { docs, identity, stamps }, SITE_CACHE_TTL);
   }
   m.last_source = source;
   m.last_ms = Math.round((performance.now() - t0) * 100) / 100;
@@ -498,7 +541,9 @@ async function runPipeline(cid, kind) {
     if (kind === 'db') {
       await Promise.all(DB_STORES.map(store => withLock(`slot:${store}`, async () => {
         const g = (await readProvider()).slots[store].generation;
-        await atomicJson(dbFile(cid, store, g), { collections: {} });
+        const n = storeNumber(store);
+        if (isShardConfigured(n)) await saveShardData(n, cid, g, { collections: {} });
+        else await atomicJson(dbFile(cid, store, g), { collections: {} });
       })));
       await dbAddDoc(cid, 'ملاحظات', { نص: 'سجل تجريبي أنشأه خط الأنابيب' });
       await dbAddDoc(cid, SITE_COLLECTION, {
@@ -521,8 +566,8 @@ async function runPipeline(cid, kind) {
       await Promise.all(DB_STORES.map(s => dbRead(cid, s, provider.slots[s].generation)));
       return 'فُحصت المخازن الأربعة';
     }
-    cacheSet(cid, '__health__', 'ok', 5000);
-    const got = cacheGet(cid, '__health__');
+    await cacheSet(cid, '__health__', 'ok', 5000);
+    const got = await cacheGet(cid, '__health__');
     if (!got.hit || got.value !== 'ok') throw new Error('فشل فحص الذاكرة المؤقتة');
     return 'ضبط وقراءة الذاكرة المؤقتة سليمان';
   });
@@ -591,8 +636,10 @@ async function replaceSlot(slot, useFixture, newAddress) {
   // Stage and verify the replacement before atomically moving the pointer.
   // Old files are retained; neither an incomplete copy nor a bad checkpoint
   // changes the live shard. This is a restore, not a replay of later writes.
+  const slotN = storeNumber(slot);
   for (const cid of active) {
-    await atomicJson(dbFile(cid, slot, next), snap.tenants[cid]);
+    if (isShardConfigured(slotN)) await saveShardData(slotN, cid, next, snap.tenants[cid]);
+    else await atomicJson(dbFile(cid, slot, next), snap.tenants[cid]);
     if (!isDeepStrictEqual(await dbRead(cid, slot, next), snap.tenants[cid])) throw error(409, 'تعذر التحقق من البيانات');
   }
   const run = { slot, generation: next, checkpoint_id: snap.checkpoint_id, source: useFixture ? 'versioned-fixture' : 'local', ...(newAddress ? { binding_address: newAddress } : {}), finished_at: new Date().toISOString() };
@@ -602,7 +649,7 @@ async function replaceSlot(slot, useFixture, newAddress) {
     current.swaps = [run, ...current.swaps].slice(0,20);
     await writeProvider(current);
   });
-  for (const cid of active) { invalidateContent(cid); replicas.delete(cid); }
+  for (const cid of active) { await invalidateContent(cid); replicas.delete(cid); }
   return run;
 }
 
@@ -660,10 +707,16 @@ async function tenantArchive(cid) {
       const profile = reg.accounts[cid]?.profile;
       if (!profile || !reg.accounts[cid].services.db) throw error(409, 'شغّل المخازن الأربعة قبل الحفظ');
       const provider = await readProvider();
-      const files = DB_STORES.map(slot => dbFile(cid, slot, provider.slots[slot].generation));
-      const sizes = await Promise.all(files.map(file => fs.stat(file)));
-      if (sizes.reduce((n, meta) => n + meta.size, 0) > MAX_CHECKPOINT_BYTES) throw error(413, 'الحزمة أكبر من حد المختبر');
-      const raw = await Promise.all(files.map(file => fs.readFile(file)));
+      const raw = await Promise.all(DB_STORES.map(async (slot) => {
+        const generation = provider.slots[slot].generation;
+        const n = storeNumber(slot);
+        if (isShardConfigured(n)) {
+          const data = await loadShardData(n, cid, generation);
+          return Buffer.from(JSON.stringify(data), 'utf8');
+        }
+        return fs.readFile(dbFile(cid, slot, generation));
+      }));
+      if (raw.reduce((n, buf) => n + buf.length, 0) > MAX_CHECKPOINT_BYTES) throw error(413, 'الحزمة أكبر من حد المختبر');
       return {
         header: { version: 1, checkpoint_id: randomUUID(), created_at: new Date().toISOString(), tenant: cid,
           destination: profile.checkpoint_target, profile, origin: currentOriginIndex(provider, cid) }, raw,
@@ -1376,7 +1429,7 @@ const server = http.createServer(async (req, res) => {
       const origin = await withLock('provider', () => switchSiteOrigin(account));
       return wantsJson ? json(res, 200, origin) : redirect(`/?account=${account}`);
     }
-    const slotAction = url.pathname.match(/^\/provider\/slots\/(store-[1-4])\/(checkpoint|replace)$/);
+    const slotAction = url.pathname.match(/^\/provider\/slots\/(store-[1-5])\/(checkpoint|replace)$/);
     if (slotAction && req.method === 'POST') {
       const [,slot, op] = slotAction;
       // Explicit test-only fixture mode, never enabled by default.
@@ -1386,7 +1439,7 @@ const server = http.createServer(async (req, res) => {
       return wantsJson ? json(res, 200, result) : redirect(COMPANIES[account] ? `/?account=${account}` : '/');
     }
 
-    const bindingAction = url.pathname.match(/^\/provider\/slots\/(store-[1-4])\/binding$/);
+    const bindingAction = url.pathname.match(/^\/provider\/slots\/(store-[1-5])\/binding$/);
     if (bindingAction && req.method === 'POST') {
       const [, slot] = bindingAction;
       const raw = await readBody(req);
@@ -1494,9 +1547,9 @@ const server = http.createServer(async (req, res) => {
           try { body = JSON.parse(raw); } catch { return json(res, 400, { error: 'JSON غير صالح' }); }
         }
         if (!body || typeof body.key !== 'string' || !body.key || body.key === SITE_CACHE_KEY) return json(res, 400, { error: 'المفتاح مطلوب' });
-        return json(res, 200, cacheSet(cid, body.key, body.value ?? null, Number(body.ttl_ms) || 60000));
+        return json(res, 200, await cacheSet(cid, body.key, body.value ?? null, Number(body.ttl_ms) || 60000));
       }
-      if (op === 'get' && key && req.method === 'GET') return json(res, 200, cacheGet(cid, key));
+      if (op === 'get' && key && req.method === 'GET') return json(res, 200, await cacheGet(cid, key));
       if (op === 'counter' && key && req.method === 'POST') {
         // Form posts (from the viewer button) go back to the viewer; API clients get JSON.
         const result = await cacheBump(cid, key);

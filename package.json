@@ -1,0 +1,28 @@
+{
+  "name": "hosting-lab",
+  "version": "1.0.0",
+  "description": "نموذج محلي فقط. يبدأ الداشبورد بدون شركات مستضافة. خانات Botkeep الخمس (استضافة المواقع وأربع قواعد بيانات) تظهر «غير متصل» في الداشبورد وصفحة حالة البنية التحتية للقراءة فقط. تظهر التواريخ ونسب RAM والتخزين المحاكية في `/alerts` (وتظهر شارة «منتهي» المشتقة من المحاكاة في خريطة الربط على `/` و`/infrastructure`)، لا في حالة الحسابات الفعلية.",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liky4887-stack/hosting-lab.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/liky4887-stack/hosting-lab/issues"
+  },
+  "homepage": "https://github.com/liky4887-stack/hosting-lab#readme",
+  "dependencies": {
+    "pg": "^8.23.1",
+    "redis": "^6.4.0"
+  }
+}

@@ -1,5 +1,7 @@
 // Shared pure validation for request handling and the local checkpoint encoder.
-export const DB_STORES = Object.freeze(['store-1', 'store-2', 'store-3', 'store-4']);
+const requested = Number(process.env.LAB_SHARD_COUNT) || 4;
+const shardCount = Number.isInteger(requested) && requested >= 1 && requested <= 9 ? requested : 4;
+export const DB_STORES = Object.freeze(Array.from({ length: shardCount }, (_, i) => `store-${i + 1}`));
 export function validateRecords(data, store) {
   if (!data?.collections || Object.getPrototypeOf(data.collections) !== Object.prototype) throw new Error('invalid shard');
   for (const [name, docs] of Object.entries(data.collections)) {

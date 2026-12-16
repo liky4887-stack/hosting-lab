@@ -21,6 +21,7 @@ export const SLOT_ENV_MAP = Object.freeze({
   'store-2': Object.freeze({ url: 'LAB_STORE_2_URL', token: 'LAB_STORE_2_TOKEN' }),
   'store-3': Object.freeze({ url: 'LAB_STORE_3_URL', token: 'LAB_STORE_3_TOKEN' }),
   'store-4': Object.freeze({ url: 'LAB_STORE_4_URL', token: 'LAB_STORE_4_TOKEN' }),
+  'store-5': Object.freeze({ url: 'LAB_STORE_5_URL', token: 'LAB_STORE_5_TOKEN' }),
   'site-host': Object.freeze({ url: 'LAB_SITE_HOST_URL', token: 'LAB_SITE_HOST_TOKEN' }),
 });
 
