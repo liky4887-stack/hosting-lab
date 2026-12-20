@@ -31,10 +31,12 @@ const labCss = await fs.readFile(new URL('./ui/lab.css', import.meta.url), 'utf8
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.resolve(process.env.LAB_DATA_DIR || path.join(ROOT, 'data'));
-const PORT = Number(process.env.PORT) || 7300;
+const PORT = Number(process.env.SERVER_PORT || process.env.PORT) || 7300;
+const PUBLIC_MODE = process.env.LAB_PUBLIC_MODE === '1';
 const MAX_BODY = 64 * 1024;
 const operationsCss = await fs.readFile(new URL('./operations.css', import.meta.url), 'utf8');
-const allowedHost = `127.0.0.1:${PORT}`;
+const allowedHost = PUBLIC_MODE ? (process.env.LAB_ALLOWED_HOST || '') : `127.0.0.1:${PORT}`;
+const publicOrigin = PUBLIC_MODE ? (process.env.LAB_PUBLIC_ORIGIN || `https://${allowedHost}`) : `http://${allowedHost}`;
 const access = process.argv[2] === 'restore' ? null : await loadAccess(process.env.LAB_ACCESS_FILE);
 const adapters = process.argv[2] === 'restore' ? null : loadAdaptersFromEnv(process.env);
 const requests = new Map();
@@ -1336,7 +1338,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (!access.configured) return plain(res,503,'اضبط ملف حسابات المختبر المحلي أولاً');
     if (req.method === 'POST' && (req.headers.origin !== undefined || req.headers.authorization === undefined) &&
-        req.headers.origin !== `http://${allowedHost}`) return plain(res,403,'مصدر الطلب غير مصرح');
+        req.headers.origin !== publicOrigin) return plain(res,403,'مصدر الطلب غير مصرح');
     if (url.pathname === '/session/login' && req.method === 'GET') return html(res,200,loginPage());
     if (url.pathname === '/session/login' && req.method === 'POST') {
       if (!(req.headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded')) return plain(res,415,'صيغة غير صالحة');
@@ -1636,7 +1638,8 @@ await ensureSeed();
 await recovery.start(Object.keys(COMPANIES));
 await controller.start();
 await providerStatus.start();
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`hosting-lab listening on http://127.0.0.1:${PORT}/`);
+const bindHost = PUBLIC_MODE ? (process.env.LAB_BIND_HOST || '0.0.0.0') : '127.0.0.1';
+server.listen(PORT, bindHost, () => {
+  console.log(PUBLIC_MODE ? `hosting-lab listening on ${publicOrigin}/` : `hosting-lab listening on http://127.0.0.1:${PORT}/`);
 });
 }
