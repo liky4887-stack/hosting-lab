@@ -21,8 +21,8 @@ import { createController } from './controller.mjs';
 import { createProviderStatus } from './provider-status.mjs';
 import { loadAccess, tenantRoute } from './access.mjs';
 import { loadAdaptersFromEnv } from './adapters.mjs';
-import { isShardConfigured, loadShardData, saveShardData, insertShardRecord, shardStamp, getRedis } from './db.mjs';
-const redisEnabled = () => Boolean(process.env.REDIS_URL) && process.env.LAB_TEST_FIXTURES !== '1' && process.env.NODE_ENV !== 'test';
+import { isShardConfigured, loadShardData, saveShardData, insertShardRecord, shardStamp, getRedis, poolForTenant, siteUrlForTenant } from './pool-db.mjs';
+const redisEnabled = (cid) => Boolean(poolForTenant(cid)?.redis_url || process.env.REDIS_URL) && process.env.LAB_TEST_FIXTURES !== '1' && process.env.NODE_ENV !== 'test';
 const storeNumber = (slot) => Number(String(slot).split('-')[1]);
 import { components, loginPage, operationsPage } from './operations.mjs';
 import { screens } from './ui/screens.mjs';
@@ -229,7 +229,7 @@ async function getServices(cid) {
 // database services so the panel flow can be tested without any provisioning.
 async function dbRead(cid, store, generation, month) {
   const n = storeNumber(store);
-  const raw = isShardConfigured(n)
+  const raw = isShardConfigured(n, cid)
     ? await loadShardData(n, cid, generation)
     : JSON.parse(await fs.readFile(dbFile(cid, store, generation), 'utf8'));
   const data = expandPartitions(raw, month);
@@ -255,7 +255,7 @@ async function dbAddDoc(cid, collection, doc) {
   const n = storeNumber(store);
   await withLock(`slot:${store}`, async () => {
     const generation = (await readProvider()).slots[store].generation;
-    if (isShardConfigured(n)) {
+    if (isShardConfigured(n, cid)) {
       await insertShardRecord(n, cid, generation, collection, stored);
     } else {
       const data = await dbRead(cid, store, generation);
@@ -326,7 +326,7 @@ function cacheNs(cid) {
 }
 async function redisSafe(fn, fallback) {
   if (!redisEnabled()) return fallback();
-  try { return await fn(await getRedis()); }
+  try { return await fn(await getRedis(cid)); }
   catch (err) { console.error('Redis unavailable, using local fallback:', err.message); return fallback(); }
 }
 
@@ -432,7 +432,7 @@ async function loadSiteContent(cid, bypass = false) {
   const health = bypass ? [] : await Promise.allSettled(DB_STORES.map(async (store) => {
     const generation = provider.slots[store].generation;
     const n = storeNumber(store);
-    if (isShardConfigured(n)) return await shardStamp(n, cid, generation);
+    if (isShardConfigured(n, cid)) return await shardStamp(n, cid, generation);
     const st = await fs.stat(dbFile(cid, store, generation));
     return `${st.ino}:${st.mtimeMs}:${st.size}`;
   }));
@@ -468,7 +468,7 @@ async function injectSiteContent(shell, cid, bypass = false) {
 
 
 async function fetchHybridShell(cid) {
-  const base = (process.env.WISP_SITE_URL || '').trim().replace(/\/+$/, '');
+  const base = (siteUrlForTenant(cid) || '').trim().replace(/\/+$/, '');
   if (!base || process.env.LAB_TEST_FIXTURES === '1' || process.env.NODE_ENV === 'test') return null;
   const urls = [`${base}/sites/${encodeURIComponent(cid)}`, `${base}/`];
   for (const u of urls) {
@@ -566,7 +566,7 @@ async function runPipeline(cid, kind) {
       await Promise.all(DB_STORES.map(store => withLock(`slot:${store}`, async () => {
         const g = (await readProvider()).slots[store].generation;
         const n = storeNumber(store);
-        if (isShardConfigured(n)) await saveShardData(n, cid, g, { collections: {} });
+        if (isShardConfigured(n, cid)) await saveShardData(n, cid, g, { collections: {} });
         else await atomicJson(dbFile(cid, store, g), { collections: {} });
       })));
       await dbAddDoc(cid, 'ملاحظات', { نص: 'سجل تجريبي أنشأه خط الأنابيب' });
@@ -581,7 +581,7 @@ async function runPipeline(cid, kind) {
       await Promise.all(DB_STORES.map(store => withLock(`slot:${store}`, async () => {
         const g = (await readProvider()).slots[store].generation;
         const n = storeNumber(store);
-        if (isShardConfigured(n)) await saveShardData(n, cid, g, { collections: {} });
+        if (isShardConfigured(n, cid)) await saveShardData(n, cid, g, { collections: {} });
         else await atomicJson(dbFile(cid, store, g), { collections: {} });
       })));
       await dbAddDoc(cid, 'ملاحظات', { نص: 'سجل تجريبي لشركة هجينة (SillyDev + Wispbyte)' });
@@ -768,7 +768,7 @@ async function tenantArchive(cid) {
       const raw = await Promise.all(DB_STORES.map(async (slot) => {
         const generation = provider.slots[slot].generation;
         const n = storeNumber(slot);
-        if (isShardConfigured(n)) {
+        if (isShardConfigured(n, cid)) {
           const data = await loadShardData(n, cid, generation);
           return Buffer.from(JSON.stringify(data), 'utf8');
         }
