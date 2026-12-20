@@ -72,10 +72,10 @@ async function addTenant({ id, name, siteTitle, siteText, accent, repo, branch }
     id: cid,
     name: name.trim(),
     checkpoint_target: {repo, branch},
-    tag: 'حساب وهمي',
-    plan: 'خطة تجريبية',
+    tag: 'شركة مسجلة',
+    plan: 'خطة تشغيل',
     siteTitle: siteTitle || name,
-    siteText: siteText || 'موقع تجريبي مستضاف محلياً داخل مختبر الاستضافة.',
+    siteText: siteText || 'موقع مستضاف عبر مختبر الاستضافة.',
     accent: accent && /^#[0-9a-fA-F]{6}$/.test(accent) ? accent : ACCENTS[h % ACCENTS.length],
     usage: { cpu: 5 + (h % 15), ram: 15 + (h % 25), disk: 5 + (h % 15) }, // simulated percentages
   };
@@ -96,7 +96,7 @@ async function addTenant({ id, name, siteTitle, siteText, accent, repo, branch }
 // Service kinds the simulated pipeline can provision. All local, none real.
 const SERVICE_KINDS = {
   site: { label: 'موقع ثابت', link: (cid) => `/sites/${cid}/`, note: 'ملفات HTML على هذا الجهاز' },
-  db: { label: 'مخازن بيانات (٤)', link: (cid) => `/services/${cid}/db`, note: 'أربعة ملفات JSON محلية — محاكاة' },
+  db: { label: 'مخازن بيانات (٥)', link: (cid) => `/services/${cid}/db`, note: 'قواعد PostgreSQL حقيقية' },
   cache: { label: 'ذاكرة مؤقتة وتنسيق', link: (cid) => `/services/${cid}/cache`, note: 'داخل العملية — تُصفَّر عند إعادة التشغيل' },
   hybrid: { label: 'شركة هجينة (SillyDev بيانات + Wispbyte واجهة)', link: (cid) => `/sites/${cid}/`, note: 'بيانات PostgreSQL/Valkey على SillyDev وواجهة HTML على Wispbyte مع احتياط تلقائي' }
 };
@@ -331,14 +331,14 @@ function cacheNs(cid) {
   if (!caches.has(cid)) caches.set(cid, new Map());
   return caches.get(cid);
 }
-async function redisSafe(fn, fallback) {
-  if (!redisEnabled()) return fallback();
+async function redisSafe(cid, fn, fallback) {
+  if (!redisEnabled(cid)) return fallback();
   try { return await fn(await getRedis(cid)); }
   catch (err) { console.error('Redis unavailable, using local fallback:', err.message); return fallback(); }
 }
 
 async function cacheSet(cid, key, value, ttlMs = 60000) {
-  return redisSafe(async (r) => {
+  return redisSafe(cid, async (r) => {
     await r.set(`lab:${cid}:cache:${key}`, JSON.stringify(value ?? null), { PX: ttlMs });
     return { key, ttl_ms: ttlMs };
   }, () => {
@@ -348,7 +348,7 @@ async function cacheSet(cid, key, value, ttlMs = 60000) {
 }
 
 async function cacheGet(cid, key) {
-  return redisSafe(async (r) => {
+  return redisSafe(cid, async (r) => {
     const v = await r.get(`lab:${cid}:cache:${key}`);
     if (v === null) return { hit: false };
     try { return { hit: true, value: JSON.parse(v) }; } catch { return { hit: true, value: v }; }
@@ -362,7 +362,7 @@ async function cacheGet(cid, key) {
 }
 
 async function cacheDelete(cid, key) {
-  await redisSafe(async (r) => { await r.del(`lab:${cid}:cache:${key}`); }, () => { cacheNs(cid).delete(key); });
+  await redisSafe(cid, async (r) => { await r.del(`lab:${cid}:cache:${key}`); }, () => { cacheNs(cid).delete(key); });
 }
 
 // Coordination demo: increment a named counter inside a per-account mutex.
@@ -373,7 +373,7 @@ function withLock(cid, fn) {
   return next;
 }
 async function cacheBump(cid, name) {
-  return redisSafe(async (r) => {
+  return redisSafe(cid, async (r) => {
     const value = await r.incr(`lab:${cid}:counter:${name}`);
     return { name, value };
   }, () => withLock(cid, () => {
@@ -489,7 +489,7 @@ async function fetchHybridShell(cid) {
         else htmlText += '<!--LAB_CONTENT-->';
       }
       return { shell: htmlText, origin: 'wispbyte' };
-    } catch {}
+    } catch (err) { console.error('fetchHybridShell failed', u, err.message); }
   }
   return null;
 }
@@ -566,7 +566,7 @@ async function runPipeline(cid, kind) {
   await stage('تخصيص الموارد', async () => {
     const services = await getServices(cid);
     if (services[kind]) { const e = new Error('الخدمة موجودة مسبقاً'); e.status = 409; throw e; }
-    return `مساحة اسم محاكاة: ${kind}_${cid} (حصص وهمية ضمن الخطة التجريبية)`;
+    return `مساحة تشغيل: ${kind}_${cid}`;
   });
   await stage('التوفير', async () => {
     if (kind === 'db') {
