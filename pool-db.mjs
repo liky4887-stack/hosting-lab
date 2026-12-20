@@ -4,6 +4,16 @@ import { createClient } from 'redis';
 import './env.mjs';
 
 const POOLS_FILE = process.env.LAB_POOLS_FILE || 'pools.json';
+
+if (!fs.existsSync(POOLS_FILE) && process.env.LAB_POOLS_BOOTSTRAP_JSON) {
+  try {
+    fs.writeFileSync(POOLS_FILE, process.env.LAB_POOLS_BOOTSTRAP_JSON, { mode: 0o600 });
+    console.log('Bootstrapped pools.json from LAB_POOLS_BOOTSTRAP_JSON');
+  } catch (e) {
+    console.error('Failed to bootstrap pools.json:', e.message);
+  }
+}
+
 let cache = null, mtime = 0;
 
 function loadPools() {
