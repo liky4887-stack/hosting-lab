@@ -290,20 +290,23 @@ const server = http.createServer(async (req, res) => {
 
     // ERP webhook from Frappe Cloud (public, protected by shared secret)
     if (req.method === 'POST' && url.pathname === '/api/erp/webhook') {
-      const secret = url.searchParams.get('secret') || '';
+      const secret = url.searchParams.get('secret') || req.headers['x-webhook-secret'] || '';
       const expected = process.env.ERP_WEBHOOK_SECRET || '';
       if (!expected || secret !== expected) return plain(res, 403, 'forbidden');
       let payload = {};
       try { payload = JSON.parse(await readBody(req) || '{}'); } catch { return plain(res, 400, 'bad json'); }
-      const site = payload.name || payload.site || payload.site_name;
+      if (payload.event === 'Webhook Validate') return plain(res, 200, 'OK');
+      const data = payload.data || {};
+      const site = data.name || payload.name || payload.site || payload.site_name;
       const cid = url.searchParams.get('cid') || 'fiaid';
       try {
         const link = await getErpLink(cid);
         if (link) {
           const next = { ...link };
-          if (payload.trial_end_date) next.trial_end_date = payload.trial_end_date;
-          if (payload.plan) next.plan = payload.plan;
-          if (payload.status) next.status = payload.status;
+          if (data.trial_end_date) next.trial_end_date = data.trial_end_date;
+          if (data.plan) next.plan = data.plan;
+          if (data.status) next.status = data.status;
+          if (data.name) next.site_name = data.name;
           next.webhookAt = new Date().toISOString();
           await saveErpLink(cid, next);
         }
