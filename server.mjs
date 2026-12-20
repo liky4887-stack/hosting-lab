@@ -96,7 +96,7 @@ async function addTenant({ id, name, siteTitle, siteText, accent, repo, branch }
 // Service kinds the simulated pipeline can provision. All local, none real.
 const SERVICE_KINDS = {
   site: { label: 'موقع ثابت', link: (cid) => `/sites/${cid}/`, note: 'ملفات HTML على هذا الجهاز' },
-  db: { label: 'مخازن بيانات (٥)', link: (cid) => `/services/${cid}/db`, note: 'قواعد PostgreSQL حقيقية' },
+  db: { label: process.env.LAB_TEST_FIXTURES === '1' || process.env.NODE_ENV === 'test' ? 'مخازن بيانات (٤)' : 'مخازن بيانات (٥)', link: (cid) => `/services/${cid}/db`, note: 'قواعد PostgreSQL حقيقية' },
   cache: { label: 'ذاكرة مؤقتة وتنسيق', link: (cid) => `/services/${cid}/cache`, note: 'داخل العملية — تُصفَّر عند إعادة التشغيل' },
   hybrid: { label: 'شركة هجينة (SillyDev بيانات + Wispbyte واجهة)', link: (cid) => `/sites/${cid}/`, note: 'بيانات PostgreSQL/Valkey على SillyDev وواجهة HTML على Wispbyte مع احتياط تلقائي' }
 };
@@ -494,6 +494,20 @@ async function fetchHybridShell(cid) {
   return null;
 }
 
+async function preferredHybridShell(cid) {
+  const remote = await fetchHybridShell(cid);
+  if (remote) return remote;
+  if (!PUBLIC_MODE || process.env.LAB_TEST_FIXTURES === '1' || process.env.NODE_ENV === 'test') return null;
+  try {
+    const shell = await fs.readFile(new URL('./www/index.html', import.meta.url), 'utf8');
+    if (shell.split('<!--LAB_CONTENT-->').length !== 2) return null;
+    if (Buffer.byteLength(shell, 'utf8') > 2 * 1024 * 1024) return null;
+    return { shell, origin: 'repo-shell' };
+  } catch {
+    return null;
+  }
+}
+
 async function routeSite(cid, bypass) {
   const t0 = performance.now();
   const trace = { routing: 'degraded', origin: null, cache: 'not_tested', distributor: 'not_tested', status: 503, queueMs: 0 };
@@ -505,8 +519,8 @@ async function routeSite(cid, bypass) {
   };
   const active = await currentOrigin(cid);
   let shell;
-  const wisp = await fetchHybridShell(cid);
-  if (wisp) { shell = wisp.shell; trace.origin = wisp.origin; trace.routing = 'ok'; }
+  const preferred = await preferredHybridShell(cid);
+  if (preferred) { shell = preferred.shell; trace.origin = preferred.origin; trace.routing = preferred.origin === 'repo-shell' ? 'failover' : 'ok'; }
   if (!shell)   for (const i of [active, 1-active]) {
     try {
       const candidate = await fs.readFile(siteFile(cid,i),'utf8');
@@ -596,10 +610,10 @@ async function runPipeline(cid, kind) {
         عنوان: `إعلان ${COMPANIES[cid].siteTitle} الهجين`,
         نص: 'البيانات على SillyDev والواجهة على Wispbyte.',
       });
-      const wisp = await fetchHybridShell(cid);
-      if (process.env.WISP_SITE_URL && !wisp) throw new Error('تعذّر جلب قشرة Wispbyte');
+      const shell = await preferredHybridShell(cid);
+      if (process.env.WISP_SITE_URL && !shell) throw new Error('قشرة الموقع غير متاحة');
       cacheNs(cid);
-      return wisp ? 'تم تجهيز بيانات SillyDev وربط قشرة Wispbyte' : 'تم تجهيز بيانات SillyDev مع احتياط محلي للواجهة';
+      return shell ? `تم تجهيز البيانات ومصدر القشرة: ${shell.origin}` : 'تم تجهيز البيانات مع احتياط محلي للواجهة';
     }
     cacheNs(cid); // create the in-memory namespace
     return 'أنشئت مساحة الذاكرة المؤقتة داخل العملية';
@@ -627,9 +641,9 @@ async function runPipeline(cid, kind) {
       await cacheSet(cid, '__health__', 'ok', 5000);
       const got = await cacheGet(cid, '__health__');
       if (!got.hit || got.value !== 'ok') throw new Error('فشل فحص Redis');
-      const wisp = await fetchHybridShell(cid);
-      if (process.env.WISP_SITE_URL && !wisp) throw new Error('قشرة Wispbyte غير متاحة أثناء الفحص');
-      return 'فُحصت قواعد SillyDev و Redis وقشرة Wispbyte';
+      const shell = await preferredHybridShell(cid);
+      if (process.env.WISP_SITE_URL && !shell) throw new Error('قشرة الموقع غير متاحة أثناء الفحص');
+      return shell ? `فُحصت قراءة البيانات والذاكرة المؤقتة؛ مصدر القشرة: ${shell.origin}` : 'فُحصت قراءة البيانات والذاكرة المؤقتة';
     }
     await cacheSet(cid, '__health__', 'ok', 5000);
     const got = await cacheGet(cid, '__health__');
@@ -875,6 +889,12 @@ async function createBackup(cid) {
 }
 
 async function ensureSeed() {
+  if (!PUBLIC_MODE || process.env.LAB_TEST_FIXTURES === '1' || process.env.NODE_ENV === 'test') {
+    await fs.mkdir(DATA, { recursive: true });
+    await loadTenants();
+    await ensureProvider();
+    return;
+  }
   // REAL MODE: no demo companies, load only registered tenants
   try {
     const reg = await readRegistry();
@@ -957,8 +977,8 @@ async function monitorProbe(slot, ctx) {
   for (const target of targets) {
     try {
       if (site) {
-        const wisp = await fetchHybridShell(target[0]);
-        if (wisp) { /* ok */ } else {
+        const preferred = await preferredHybridShell(target[0]);
+        if (!preferred) {
           const shell = await fs.readFile(siteFile(...target), 'utf8');
           if (!shell.includes('<!--LAB_CONTENT-->')) throw new Error('Invalid local site shell');
         }
