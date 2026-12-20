@@ -1297,6 +1297,33 @@ async function operationState(cid) {
 }
 
 const server = http.createServer(async (req, res) => {
+  if (PUBLIC_MODE) {
+    const patchCookieValue = (v) => {
+      const arr = Array.isArray(v) ? v : [v];
+      return arr.map(c => (typeof c === 'string' && !/;\s*Secure\b/i.test(c)) ? `${c}; Secure` : c);
+    };
+    const origSetHeader = res.setHeader.bind(res);
+    res.setHeader = (name, value) => String(name).toLowerCase() === 'set-cookie'
+      ? origSetHeader(name, patchCookieValue(value))
+      : origSetHeader(name, value);
+    const origWriteHead = res.writeHead.bind(res);
+    res.writeHead = (statusCode, reasonOrHeaders, maybeHeaders) => {
+      if (reasonOrHeaders && typeof reasonOrHeaders === 'object') {
+        const h = reasonOrHeaders;
+        if (h['set-cookie']) h['set-cookie'] = patchCookieValue(h['set-cookie']);
+        if (h['Set-Cookie']) h['Set-Cookie'] = patchCookieValue(h['Set-Cookie']);
+        return origWriteHead(statusCode, h);
+      }
+      if (maybeHeaders && typeof maybeHeaders === 'object') {
+        const h = { ...maybeHeaders };
+        if (h['set-cookie']) h['set-cookie'] = patchCookieValue(h['set-cookie']);
+        if (h['Set-Cookie']) h['Set-Cookie'] = patchCookieValue(h['Set-Cookie']);
+        return origWriteHead(statusCode, reasonOrHeaders, h);
+      }
+      return origWriteHead(statusCode, reasonOrHeaders, maybeHeaders);
+    };
+  }
+
   try {
     res.setHeader('cache-control','private, no-store');
     res.setHeader('x-content-type-options','nosniff');
