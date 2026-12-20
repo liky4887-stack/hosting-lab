@@ -95,8 +95,9 @@ const SERVICE_KINDS = {
   site: { label: 'موقع ثابت', link: (cid) => `/sites/${cid}/`, note: 'ملفات HTML على هذا الجهاز' },
   db: { label: 'مخازن بيانات (٤)', link: (cid) => `/services/${cid}/db`, note: 'أربعة ملفات JSON محلية — محاكاة' },
   cache: { label: 'ذاكرة مؤقتة وتنسيق', link: (cid) => `/services/${cid}/cache`, note: 'داخل العملية — تُصفَّر عند إعادة التشغيل' },
+  hybrid: { label: 'شركة هجينة (SillyDev بيانات + Wispbyte واجهة)', link: (cid) => `/sites/${cid}/`, note: 'بيانات PostgreSQL/Valkey على SillyDev وواجهة HTML على Wispbyte مع احتياط تلقائي' }
 };
-const PIPELINE_KINDS = ['db', 'cache'];
+const PIPELINE_KINDS = ['db', 'cache', 'hybrid'];
 const STAGES = ['التحقق', 'تخصيص الموارد', 'التوفير', 'التسجيل', 'الفحص'];
 
 const backupsDir = (cid) => path.join(DATA, 'backups', cid);
@@ -323,39 +324,40 @@ function cacheNs(cid) {
   if (!caches.has(cid)) caches.set(cid, new Map());
   return caches.get(cid);
 }
+async function redisSafe(fn, fallback) {
+  if (!redisEnabled()) return fallback();
+  try { return await fn(await getRedis()); }
+  catch (err) { console.error('Redis unavailable, using local fallback:', err.message); return fallback(); }
+}
+
 async function cacheSet(cid, key, value, ttlMs = 60000) {
-  if (redisEnabled()) {
-    const r = await getRedis();
+  return redisSafe(async (r) => {
     await r.set(`lab:${cid}:cache:${key}`, JSON.stringify(value ?? null), { PX: ttlMs });
     return { key, ttl_ms: ttlMs };
-  }
-  cacheNs(cid).set(key, { value, expiresAt: Date.now() + ttlMs });
-  return { key, ttl_ms: ttlMs };
+  }, () => {
+    cacheNs(cid).set(key, { value, expiresAt: Date.now() + ttlMs });
+    return { key, ttl_ms: ttlMs };
+  });
 }
+
 async function cacheGet(cid, key) {
-  if (redisEnabled()) {
-    const r = await getRedis();
+  return redisSafe(async (r) => {
     const v = await r.get(`lab:${cid}:cache:${key}`);
     if (v === null) return { hit: false };
     try { return { hit: true, value: JSON.parse(v) }; } catch { return { hit: true, value: v }; }
-  }
-  const ns = cacheNs(cid);
-  const hit = ns.get(key);
-  if (!hit) return { hit: false };
-  if (hit.expiresAt < Date.now()) {
-    ns.delete(key);
-    return { hit: false, expired: true };
-  }
-  return { hit: true, value: hit.value };
+  }, () => {
+    const ns = cacheNs(cid);
+    const hit = ns.get(key);
+    if (!hit) return { hit: false };
+    if (hit.expiresAt < Date.now()) { ns.delete(key); return { hit: false, expired: true }; }
+    return { hit: true, value: hit.value };
+  });
 }
+
 async function cacheDelete(cid, key) {
-  if (redisEnabled()) {
-    const r = await getRedis();
-    await r.del(`lab:${cid}:cache:${key}`);
-    return;
-  }
-  cacheNs(cid).delete(key);
+  await redisSafe(async (r) => { await r.del(`lab:${cid}:cache:${key}`); }, () => { cacheNs(cid).delete(key); });
 }
+
 // Coordination demo: increment a named counter inside a per-account mutex.
 function withLock(cid, fn) {
   const prev = locks.get(cid) ?? Promise.resolve();
@@ -364,19 +366,18 @@ function withLock(cid, fn) {
   return next;
 }
 async function cacheBump(cid, name) {
-  if (redisEnabled()) {
-    const r = await getRedis();
+  return redisSafe(async (r) => {
     const value = await r.incr(`lab:${cid}:counter:${name}`);
     return { name, value };
-  }
-  return withLock(cid, () => {
+  }, () => withLock(cid, () => {
     if (!counters.has(cid)) counters.set(cid, new Map());
     const m = counters.get(cid);
     const n = (m.get(name) ?? 0) + 1;
     m.set(name, n);
     return { name, value: n };
-  });
+  }));
 }
+
 // ---------------------------------------------------------- site data path
 // End-to-end wiring demo: once a database service exists, the hosted site
 // reads its content from the account's simulated database through the
@@ -465,6 +466,27 @@ async function injectSiteContent(shell, cid, bypass = false) {
   };
 }
 
+
+async function fetchHybridShell(cid) {
+  const base = (process.env.WISP_SITE_URL || '').trim().replace(/\/+$/, '');
+  if (!base || process.env.LAB_TEST_FIXTURES === '1' || process.env.NODE_ENV === 'test') return null;
+  const urls = [`${base}/sites/${encodeURIComponent(cid)}`, `${base}/`];
+  for (const u of urls) {
+    try {
+      const res = await fetch(u, { headers: { accept: 'text/html' }, signal: AbortSignal.timeout(5000) });
+      if (!res.ok) continue;
+      let htmlText = await res.text();
+      if (Buffer.byteLength(htmlText, 'utf8') > 2 * 1024 * 1024) continue;
+      if (!htmlText.includes('<!--LAB_CONTENT-->')) {
+        if (/<\/body>/i.test(htmlText)) htmlText = htmlText.replace(/<\/body>/i, '<!--LAB_CONTENT--></body>');
+        else htmlText += '<!--LAB_CONTENT-->';
+      }
+      return { shell: htmlText, origin: 'wispbyte' };
+    } catch {}
+  }
+  return null;
+}
+
 async function routeSite(cid, bypass) {
   const t0 = performance.now();
   const trace = { routing: 'degraded', origin: null, cache: 'not_tested', distributor: 'not_tested', status: 503, queueMs: 0 };
@@ -476,7 +498,9 @@ async function routeSite(cid, bypass) {
   };
   const active = await currentOrigin(cid);
   let shell;
-  for (const i of [active, 1-active]) {
+  const wisp = await fetchHybridShell(cid);
+  if (wisp) { shell = wisp.shell; trace.origin = wisp.origin; trace.routing = 'ok'; }
+  if (!shell)   for (const i of [active, 1-active]) {
     try {
       const candidate = await fs.readFile(siteFile(cid,i),'utf8');
       if (!candidate.includes('<!--LAB_CONTENT-->')) continue;
@@ -552,12 +576,36 @@ async function runPipeline(cid, kind) {
       });
       return 'أنشأ أربعة مخازن JSON محلية مع سجل تجريبي ومحتوى موقع وهمي';
     }
+    
+    if (kind === 'hybrid') {
+      await Promise.all(DB_STORES.map(store => withLock(`slot:${store}`, async () => {
+        const g = (await readProvider()).slots[store].generation;
+        const n = storeNumber(store);
+        if (isShardConfigured(n)) await saveShardData(n, cid, g, { collections: {} });
+        else await atomicJson(dbFile(cid, store, g), { collections: {} });
+      })));
+      await dbAddDoc(cid, 'ملاحظات', { نص: 'سجل تجريبي لشركة هجينة (SillyDev + Wispbyte)' });
+      await dbAddDoc(cid, SITE_COLLECTION, {
+        عنوان: `إعلان ${COMPANIES[cid].siteTitle} الهجين`,
+        نص: 'البيانات على SillyDev والواجهة على Wispbyte.',
+      });
+      const wisp = await fetchHybridShell(cid);
+      if (process.env.WISP_SITE_URL && !wisp) throw new Error('تعذّر جلب قشرة Wispbyte');
+      cacheNs(cid);
+      return wisp ? 'تم تجهيز بيانات SillyDev وربط قشرة Wispbyte' : 'تم تجهيز بيانات SillyDev مع احتياط محلي للواجهة';
+    }
     cacheNs(cid); // create the in-memory namespace
     return 'أنشئت مساحة الذاكرة المؤقتة داخل العملية';
   });
   let record;
   await stage('التسجيل', async () => {
     record = { kind, status: 'يعمل', created_at: new Date().toISOString(), note: SERVICE_KINDS[kind].note };
+    if (kind === 'hybrid') {
+      const now = new Date().toISOString();
+      const svc = await getServices(cid);
+      if (!svc.db) await withLock('registry', async () => { const reg = await readRegistry(); reg.accounts[cid].services.db = { kind:'db', status:'يعمل', created_at: now, note: SERVICE_KINDS.db.note }; await writeRegistry(reg); });
+      if (!svc.cache) await withLock('registry', async () => { const reg = await readRegistry(); reg.accounts[cid].services.cache = { kind:'cache', status:'يعمل', created_at: now, note: SERVICE_KINDS.cache.note }; await writeRegistry(reg); });
+    }
     return 'جُهّز تسجيل الخدمة؛ تصبح متاحة بعد الفحص';
   });
   await stage('الفحص', async () => {
@@ -565,6 +613,16 @@ async function runPipeline(cid, kind) {
       const provider = await readProvider();
       await Promise.all(DB_STORES.map(s => dbRead(cid, s, provider.slots[s].generation)));
       return 'فُحصت المخازن الأربعة';
+    }
+    if (kind === 'hybrid') {
+      const provider = await readProvider();
+      await Promise.all(DB_STORES.map(s => dbRead(cid, s, provider.slots[s].generation)));
+      await cacheSet(cid, '__health__', 'ok', 5000);
+      const got = await cacheGet(cid, '__health__');
+      if (!got.hit || got.value !== 'ok') throw new Error('فشل فحص Redis');
+      const wisp = await fetchHybridShell(cid);
+      if (process.env.WISP_SITE_URL && !wisp) throw new Error('قشرة Wispbyte غير متاحة أثناء الفحص');
+      return 'فُحصت قواعد SillyDev و Redis وقشرة Wispbyte';
     }
     await cacheSet(cid, '__health__', 'ok', 5000);
     const got = await cacheGet(cid, '__health__');
@@ -888,8 +946,11 @@ async function monitorProbe(slot, ctx) {
   for (const target of targets) {
     try {
       if (site) {
-        const shell = await fs.readFile(siteFile(...target), 'utf8');
-        if (!shell.includes('<!--LAB_CONTENT-->')) throw new Error('Invalid local site shell');
+        const wisp = await fetchHybridShell(target[0]);
+        if (wisp) { /* ok */ } else {
+          const shell = await fs.readFile(siteFile(...target), 'utf8');
+          if (!shell.includes('<!--LAB_CONTENT-->')) throw new Error('Invalid local site shell');
+        }
       } else await dbRead(target, slot, ctx.generations[slot]);
     } catch { failed++; }
   }

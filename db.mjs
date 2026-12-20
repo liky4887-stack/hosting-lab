@@ -187,7 +187,7 @@ let redisClient;
 export async function getRedis() {
   if (!process.env.REDIS_URL) throw new Error('Missing REDIS_URL in .env');
   if (!redisClient) {
-    redisClient = createClient({ url: process.env.REDIS_URL });
+    redisClient = createClient({ url: process.env.REDIS_URL, socket: { connectTimeout: 3000, reconnectStrategy: (retries) => retries > 3 ? false : Math.min(retries * 500, 2000) } });
     redisClient.on('error', (err) => console.error('Redis error:', err.message));
     await redisClient.connect();
   }
