@@ -6,6 +6,23 @@ import { parseJsonSafe } from './safe-json.mjs';
 
 const POOLS_FILE = process.env.LAB_POOLS_FILE || 'pools.json';
 
+if (!fs.existsSync(POOLS_FILE) && process.env.LAB_POOLS_BOOTSTRAP_B64) {
+  try {
+    const b64 = process.env.LAB_POOLS_BOOTSTRAP_B64.trim();
+    const decoded = Buffer.from(b64, 'base64').toString('utf8');
+    const parsed = JSON.parse(decoded);
+    if (parsed && parsed.pools) {
+      fs.writeFileSync(POOLS_FILE, JSON.stringify(parsed), { mode: 0o600 });
+      console.log('Bootstrapped pools.json from LAB_POOLS_BOOTSTRAP_B64');
+    } else {
+      console.error('LAB_POOLS_BOOTSTRAP_B64 decoded JSON missing pools');
+    }
+  } catch (e) {
+    console.error('Failed to bootstrap pools.json from B64:', e.message);
+  }
+}
+
+
 if (!fs.existsSync(POOLS_FILE) && process.env.LAB_POOLS_BOOTSTRAP_JSON) {
   const raw = process.env.LAB_POOLS_BOOTSTRAP_JSON;
   const parsed = parseJsonSafe(raw);
