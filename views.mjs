@@ -279,6 +279,71 @@ export function companyPage({ c, poolName, shards, redis, shell, content, notice
 
   <div class="row">
     ${connected > 0 ? `<a class="btn" href="/sites/${encodeURIComponent(c.id)}/" target="_blank">فتح الموقع</a>` : ''}
+    <a class="btn" href="/companies/${encodeURIComponent(c.id)}/erp">ERP</a>
     <a class="btn alt" href="/">رجوع للوحة</a>
+  </div>`;
+}
+
+
+export function erpPage({ c, link, synced, days, trial, notice, error, connected }) {
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (x) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[x]));
+  const badgeCls = !trial ? '' : trial.key === 'green' ? 'ok' : trial.key === 'amber' ? 'warn' : trial.key === 'expired' || trial.key === 'red' ? 'err' : '';
+  const daysTxt = days === null ? 'غير محددة' : (days < 0 ? 'منتهية منذ ' + Math.abs(days) + ' يوم' : days + ' يوم');
+  const syncRows = Object.entries(synced || {}).map(([dt, n]) => `<tr><td>${esc(dt)}</td><td>${esc(n)}</td></tr>`).join('') || '<tr><td colspan="2" class="note">لم تتم مزامنة بعد</td></tr>';
+  return `
+  ${error ? `<div class="error">${esc(error)}</div>` : ''}
+  ${notice ? `<div class="notice">${esc(notice)}</div>` : ''}
+  <div class="row" style="justify-content:space-between;align-items:flex-start">
+    <div><h1>ERP — ${esc(c.name || c.id)}</h1><p class="sub">حساب Frappe Cloud مرتبط بشركة ${esc(c.id)} · قواعد متصلة: ${connected}/5</p></div>
+    <a class="btn ghost small" href="/companies/${encodeURIComponent(c.id)}">رجوع للشركة</a>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">حالة حساب Frappe Cloud</h2>
+      <span class="badge ${badgeCls}">${trial ? esc(trial.label) : 'غير مربوط'}</span>
+    </div>
+    <div class="grid3" style="margin-top:12px">
+      <div class="stat"><div class="k">الأيام المتبقية من التجربة</div><div class="v">${esc(daysTxt)}</div><div class="d">${link && link.trial_end_date ? 'تنتهي: ' + esc(link.trial_end_date) : 'أدخل تاريخ الانتهاء أدناه'}</div></div>
+      <div class="stat"><div class="k">الخطة</div><div class="v" style="font-size:16px">${esc(link && link.plan || '—')}</div><div class="d">${esc(link && link.site_name || '')}</div></div>
+      <div class="stat"><div class="k">رابط ERP</div><div class="v" style="font-size:13px;direction:ltr;word-break:break-all">${esc(link && link.site_url || '—')}</div><div class="d">${link ? '<a href="' + esc(link.site_url) + '" target="_blank">فتح ERP</a>' : ''}</div></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <h2>ربط / تغيير الحساب</h2>
+    <p class="note" style="margin-bottom:10px">عند انتهاء التجربة: أنشئ موقعاً جديداً على Frappe Cloud، ثم الصق هنا الرابط و API Key/Secret الجديدين. البيانات المحفوظة في Supabase لا تتأثر.</p>
+    <form method="post" action="/companies/${encodeURIComponent(c.id)}/erp/link">
+      <div class="grid2">
+        <div><label>Site URL</label><input name="site_url" value="${esc(link && link.site_url || '')}" placeholder="https://erpnext-xxx.jh.frappe.cloud" dir="ltr" required></div>
+        <div><label>Site Name</label><input name="site_name" value="${esc(link && link.site_name || '')}" placeholder="erpnext-xxx.jh.frappe.cloud" dir="ltr"></div>
+        <div><label>Admin Email</label><input name="admin_email" value="${esc(link && link.admin_email || '')}" placeholder="you@example.com" dir="ltr"></div>
+        <div><label>API Key</label><input name="api_key" value="${esc(link && link.api_key || '')}" dir="ltr" required></div>
+        <div><label>API Secret</label><input name="api_secret" type="password" placeholder="أدخل الـ Secret (لا يُعرض مرة أخرى)" dir="ltr" required></div>
+        <div><label>تاريخ انتهاء التجربة</label><input name="trial_end_date" type="date" value="${esc(link && link.trial_end_date || '')}"></div>
+        <div><label>الخطة</label><input name="plan" value="${esc(link && link.plan || 'ERPNext Trial')}" dir="ltr"></div>
+      </div>
+      <div style="margin-top:12px"><button class="btn lime" type="submit">حفظ الربط</button></div>
+    </form>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">حفظ البيانات في Supabase</h2>
+      <form method="post" action="/companies/${encodeURIComponent(c.id)}/erp/sync"><button class="btn small" type="submit">مزامنة الآن</button></form>
+    </div>
+    <p class="note" style="margin:8px 0 10px">يسحب الشركات والمستخدمين والعملاء والموردين والأصناف من ERPNext ويخزنها في المخازن الخمسة.</p>
+    <table class="svc"><tbody>${syncRows}</tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>كيف يعمل الاستمرار؟</h2>
+    <ol class="note" style="line-height:1.9;padding-right:18px">
+      <li>البيانات الأساسية (شركات، مستخدمون، عملاء، موردون، أصناف) تُحفظ في Supabase عبر زر «مزامنة الآن».</li>
+      <li>عند انتهاء تجربة Frappe Cloud: الموقع يُغلق وتبقى بياناته على خادمه، والبيانات المهمة عندك في Supabase.</li>
+      <li>أنشئ موقع ERPNext جديداً → ارجع لهذه الصفحة → ضع الرابط الجديد و API Key/Secret → احفظ.</li>
+      <li>اضغط «مزامنة الآن» مرة أخرى لجلب بيانات الموقع الجديد (أو استورد من Supabase عبر API لاحقاً).</li>
+      <li>عداد الأيام يُحدَّث تلقائياً عبر webhook من Frappe Cloud أو يدوياً من حقل تاريخ الانتهاء.</li>
+    </ol>
   </div>`;
 }

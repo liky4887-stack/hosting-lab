@@ -16,6 +16,7 @@ import {
 import { stateEnabled, stateLoad, stateSave, resetStatePool } from './state-store.mjs';
 import { startSupportKeepalive } from './support-store.mjs';
 import { page, loginPage, dashboardPage, companyPage } from './views.mjs';
+import { getErpLink, saveErpLink, syncErp, daysLeft, trialState, countSynced } from './erp.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.SERVER_PORT || process.env.PORT) || 7300;
@@ -287,6 +288,29 @@ const server = http.createServer(async (req, res) => {
       return html(res, 200, sh.shell.replace('<!--LAB_CONTENT-->', () => renderSiteContent(docs)), { 'x-lab-origin': sh.origin, 'x-lab-cache': cacheHeader });
     }
 
+    // ERP webhook from Frappe Cloud (public, protected by shared secret)
+    if (req.method === 'POST' && url.pathname === '/api/erp/webhook') {
+      const secret = url.searchParams.get('secret') || '';
+      const expected = process.env.ERP_WEBHOOK_SECRET || '';
+      if (!expected || secret !== expected) return plain(res, 403, 'forbidden');
+      let payload = {};
+      try { payload = JSON.parse(await readBody(req) || '{}'); } catch { return plain(res, 400, 'bad json'); }
+      const site = payload.name || payload.site || payload.site_name;
+      const cid = url.searchParams.get('cid') || 'fiaid';
+      try {
+        const link = await getErpLink(cid);
+        if (link) {
+          const next = { ...link };
+          if (payload.trial_end_date) next.trial_end_date = payload.trial_end_date;
+          if (payload.plan) next.plan = payload.plan;
+          if (payload.status) next.status = payload.status;
+          next.webhookAt = new Date().toISOString();
+          await saveErpLink(cid, next);
+        }
+      } catch (e) { console.error('webhook save failed:', e.message); }
+      return json(res, 200, { ok: true });
+    }
+
     const session = currentSession(req);
     if (!session) { if (req.method === 'GET') return redirect(res, '/session/login'); return plain(res, 401, 'يلزم تسجيل الدخول'); }
     const owner = session.role === 'owner';
@@ -295,6 +319,62 @@ const server = http.createServer(async (req, res) => {
       const out = { checkedAt: new Date().toISOString(), publicMode: PUBLIC_MODE, stateInDb: stateEnabled() };
       try { const reg = await readRegistry(); out.registry = { ok: true, companies: Object.keys(reg.companies || {}).length }; } catch (e) { out.registry = { ok: false, error: e.message }; }
       return json(res, 200, out);
+    }
+
+    const erpPageMatch = url.pathname.match(/^\/companies\/([a-z0-9-]{1,40})\/erp\/?$/);
+    if (erpPageMatch && req.method === 'GET') {
+      const cid = erpPageMatch[1];
+      if (!owner && session.tenant !== cid) return plain(res, 404, 'غير موجود');
+      const reg = await readRegistry();
+      const c = reg.companies[cid];
+      if (!c) return plain(res, 404, 'الشركة غير موجودة');
+      const link = await getErpLink(cid);
+      const synced = await countSynced(cid).catch(() => ({}));
+      const g = await gatherCompany(cid);
+      const body = erpPage({ c, link, synced, days: link ? daysLeft(link.trial_end_date) : null, trial: link ? trialState(daysLeft(link.trial_end_date)) : null, notice: url.searchParams.get('notice'), error: url.searchParams.get('err'), connected: g ? g.shards.filter(x => x.ok).length : 0 });
+      return html(res, 200, page({ title: 'ERP — ' + (c.name || cid), user: session, body }));
+    }
+
+    const erpLinkMatch = url.pathname.match(/^\/companies\/([a-z0-9-]{1,40})\/erp\/link$/);
+    if (erpLinkMatch && req.method === 'POST') {
+      const cid = erpLinkMatch[1];
+      if (!owner && session.tenant !== cid) return plain(res, 404, 'غير موجود');
+      const f = parseForm(await readBody(req));
+      try {
+        const site_url = String(f.site_url || '').trim();
+        if (!/^https?:\/\//i.test(site_url)) throw new Error('site_url يجب أن يبدأ بـ https://');
+        const existing = await getErpLink(cid) || {};
+        const next = {
+          ...existing,
+          site_url,
+          site_name: String(f.site_name || '').trim() || existing.site_name || '',
+          admin_email: String(f.admin_email || '').trim() || existing.admin_email || '',
+          api_key: String(f.api_key || '').trim() || existing.api_key || '',
+          api_secret: String(f.api_secret || '').trim() || existing.api_secret || '',
+          trial_end_date: String(f.trial_end_date || '').trim() || existing.trial_end_date || null,
+          plan: String(f.plan || '').trim() || existing.plan || 'ERPNext Trial',
+        };
+        if (!next.api_key || !next.api_secret) throw new Error('API Key و API Secret مطلوبان');
+        await saveErpLink(cid, next);
+        return redirect(res, '/companies/' + encodeURIComponent(cid) + '/erp?notice=' + encodeURIComponent('تم حفظ ربط ERP.'));
+      } catch (e) {
+        return redirect(res, '/companies/' + encodeURIComponent(cid) + '/erp?err=' + encodeURIComponent(e.message || 'فشل'));
+      }
+    }
+
+    const erpSyncMatch = url.pathname.match(/^\/companies\/([a-z0-9-]{1,40})\/erp\/sync$/);
+    if (erpSyncMatch && req.method === 'POST') {
+      const cid = erpSyncMatch[1];
+      if (!owner && session.tenant !== cid) return plain(res, 404, 'غير موجود');
+      const link = await getErpLink(cid);
+      if (!link) return redirect(res, '/companies/' + encodeURIComponent(cid) + '/erp?err=' + encodeURIComponent('اربط الحساب أولاً'));
+      try {
+        const result = await syncErp(cid, link);
+        const total = Object.values(result.doctypes).reduce((n, d) => n + (d.count || 0), 0);
+        return redirect(res, '/companies/' + encodeURIComponent(cid) + '/erp?notice=' + encodeURIComponent('تمت المزامنة (' + total + ' سجل محفوظ في Supabase).'));
+      } catch (e) {
+        return redirect(res, '/companies/' + encodeURIComponent(cid) + '/erp?err=' + encodeURIComponent(e.message || 'فشل'));
+      }
     }
 
     if (url.pathname === '/' && req.method === 'GET') {
