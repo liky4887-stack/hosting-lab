@@ -1386,6 +1386,58 @@ const server = http.createServer(async (req, res) => {
     const principal = access.principal(req);
     if (!principal) return req.method === 'GET' && url.pathname === '/' && !wantsJson ? redirect('/session/login') : plain(res,401,'يلزم تسجيل الدخول');
     const owner = principal.role === 'owner';
+    if (owner && url.pathname === '/diag/db' && req.method === 'GET') {
+      const out = { checkedAt: new Date().toISOString() };
+      try {
+        const fsp = await import('node:fs/promises');
+        const poolsPath = process.env.LAB_POOLS_FILE || 'pools.json';
+        let raw = '';
+        try { raw = await fsp.readFile(poolsPath, 'utf8'); }
+        catch (e) { out.pools = { path: poolsPath, error: 'read_failed: ' + (e.code || e.message) }; }
+        if (raw) {
+          let parsed = null, parseErr = null;
+          try { parsed = JSON.parse(raw); } catch (e) { parseErr = e.message; }
+          out.pools = { path: poolsPath, bytes: Buffer.byteLength(raw), parseOk: !parseErr, parseError: parseErr };
+          const lab = parsed?.pools?.lab;
+          if (lab) {
+            out.shards = {};
+            const pgMod = await import('pg');
+            const pg = pgMod.default ?? pgMod;
+            for (const [n, sconf] of Object.entries(lab.stores || {})) {
+              const t0 = Date.now();
+              const sslPref = String(sconf.ssl ?? 'auto').toLowerCase();
+              const ssl = (sslPref === '1' || sslPref === 'true') ? { rejectUnauthorized: false } : false;
+              const pool = new pg.Pool({ host: sconf.host, port: Number(sconf.port), user: sconf.user, password: sconf.password, database: sconf.db || 'postgres', ssl, max: 1, connectionTimeoutMillis: 4000 });
+              try { await pool.query('SELECT 1'); out.shards['store-'+n] = { ok: true, ms: Date.now()-t0 }; }
+              catch (e) { out.shards['store-'+n] = { ok: false, ms: Date.now()-t0, code: e.code || null, error: String(e.message||e).slice(0,200) }; }
+              finally { await pool.end().catch(()=>{}); }
+            }
+            if (lab.redis_url) {
+              const t0 = Date.now();
+              try {
+                const redisMod = await import('redis');
+                const client = redisMod.createClient({ url: lab.redis_url, socket: { connectTimeout: 3000, reconnectStrategy: () => false } });
+                client.on('error', () => {});
+                await client.connect();
+                const pong = await client.ping();
+                out.redis = { ok: pong === 'PONG', ms: Date.now()-t0 };
+                await client.quit();
+              } catch (e) { out.redis = { ok: false, ms: Date.now()-t0, error: String(e.message||e).slice(0,200) }; }
+            }
+            if (lab.site_url) {
+              const t0 = Date.now();
+              try {
+                const r = await fetch(lab.site_url, { signal: AbortSignal.timeout(5000) });
+                const txt = await r.text();
+                out.shell = { ok: r.ok, status: r.status, ms: Date.now()-t0, bytes: txt.length, marker: txt.includes('<!--LAB_CONTENT-->') };
+              } catch (e) { out.shell = { ok: false, ms: Date.now()-t0, error: String(e.cause?.code || e.message || e).slice(0,200) }; }
+            }
+          }
+        }
+      } catch (e) { out.fatal = String(e.message||e).slice(0,200); }
+      return json(res, 200, out);
+    }
+
     if (url.pathname === '/session/logout' && req.method === 'POST') { access.logout(req,res); return redirect('/session/login'); }
     const requested = url.searchParams.get('account');
     const account = owner ? (requested || Object.keys(COMPANIES)[0]) : principal.tenant;
