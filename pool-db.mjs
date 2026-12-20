@@ -5,53 +5,84 @@ import './env.mjs';
 import { parseJsonSafe } from './safe-json.mjs';
 
 const POOLS_FILE = process.env.LAB_POOLS_FILE || 'pools.json';
-
-if (!fs.existsSync(POOLS_FILE) && process.env.LAB_POOLS_BOOTSTRAP_B64) {
-  try {
-    const b64 = process.env.LAB_POOLS_BOOTSTRAP_B64.trim();
-    const decoded = Buffer.from(b64, 'base64').toString('utf8');
-    const parsed = JSON.parse(decoded);
-    if (parsed && parsed.pools) {
-      fs.writeFileSync(POOLS_FILE, JSON.stringify(parsed), { mode: 0o600 });
-      console.log('Bootstrapped pools.json from LAB_POOLS_BOOTSTRAP_B64');
-    } else {
-      console.error('LAB_POOLS_BOOTSTRAP_B64 decoded JSON missing pools');
-    }
-  } catch (e) {
-    console.error('Failed to bootstrap pools.json from B64:', e.message);
-  }
-}
-
-
-if (!fs.existsSync(POOLS_FILE) && process.env.LAB_POOLS_BOOTSTRAP_JSON) {
-  const raw = process.env.LAB_POOLS_BOOTSTRAP_JSON;
-  const parsed = parseJsonSafe(raw);
-  if (parsed && parsed.pools) {
-    try {
-      fs.writeFileSync(POOLS_FILE, JSON.stringify(parsed), { mode: 0o600 });
-      console.log('Bootstrapped pools.json from LAB_POOLS_BOOTSTRAP_JSON (parsed)');
-    } catch (e) {
-      console.error('Failed to write pools.json:', e.message);
-    }
-  } else {
-    console.error('LAB_POOLS_BOOTSTRAP_JSON is not valid JSON. Length:', raw.length, 'Start:', JSON.stringify(raw.slice(0, 40)));
-  }
-}
-
 let cache = null, mtime = 0;
 
-function loadPools() {
-  if (!fs.existsSync(POOLS_FILE)) return { pools: {}, tenant_pools: {} };
+if (!fs.existsSync(POOLS_FILE)) {
+  if (process.env.LAB_POOLS_BOOTSTRAP_B64) {
+    try {
+      const decoded = Buffer.from(process.env.LAB_POOLS_BOOTSTRAP_B64.trim(), 'base64').toString('utf8');
+      const parsed = JSON.parse(decoded);
+      if (parsed && parsed.pools) {
+        fs.writeFileSync(POOLS_FILE, JSON.stringify(parsed), { mode: 0o600 });
+        console.log('Bootstrapped pools.json from LAB_POOLS_BOOTSTRAP_B64');
+      }
+    } catch (e) { console.error('Failed to bootstrap pools.json from B64:', e.message); }
+  } else if (process.env.LAB_POOLS_BOOTSTRAP_JSON) {
+    const raw = process.env.LAB_POOLS_BOOTSTRAP_JSON;
+    const parsed = parseJsonSafe(raw);
+    if (parsed && parsed.pools) {
+      try {
+        fs.writeFileSync(POOLS_FILE, JSON.stringify(parsed), { mode: 0o600 });
+        console.log('Bootstrapped pools.json from LAB_POOLS_BOOTSTRAP_JSON');
+      } catch (e) { console.error('Failed to write pools.json:', e.message); }
+    } else {
+      console.error('LAB_POOLS_BOOTSTRAP_JSON is not valid JSON. Length:', raw.length, 'Start:', JSON.stringify(raw.slice(0, 40)));
+    }
+  }
+}
+
+function defaultPools() { return { pools: {}, tenant_pools: {} }; }
+
+export function readPoolsConfig() {
+  if (!fs.existsSync(POOLS_FILE)) return defaultPools();
   const st = fs.statSync(POOLS_FILE);
   if (!cache || st.mtimeMs !== mtime) {
-    cache = JSON.parse(fs.readFileSync(POOLS_FILE, 'utf8'));
+    try {
+      cache = JSON.parse(fs.readFileSync(POOLS_FILE, 'utf8'));
+      if (!cache.pools) cache.pools = {};
+      if (!cache.tenant_pools) cache.tenant_pools = {};
+    } catch (e) {
+      console.error('Failed to read pools.json:', e.message);
+      return defaultPools();
+    }
     mtime = st.mtimeMs;
   }
   return cache;
 }
+function loadPools() { return readPoolsConfig(); }
+
+export function writePoolsConfig(cfg) {
+  const json = JSON.stringify(cfg, null, 2);
+  const tmp = POOLS_FILE + '.tmp';
+  fs.writeFileSync(tmp, json, { mode: 0o600 });
+  if (fs.existsSync(POOLS_FILE)) {
+    try { fs.copyFileSync(POOLS_FILE, POOLS_FILE + '.bak'); } catch {}
+  }
+  fs.renameSync(tmp, POOLS_FILE);
+  cache = cfg;
+  mtime = fs.statSync(POOLS_FILE).mtimeMs;
+}
+
+const pgPools = new Map();
+const redisClients = new Map();
+
+export async function closeAllConnections() {
+  for (const p of pgPools.values()) await p.end().catch(() => {});
+  pgPools.clear();
+  for (const c of redisClients.values()) {
+    try { await c.quit(); } catch { try { await c.disconnect(); } catch {} }
+  }
+  redisClients.clear();
+}
+
+export async function reloadPools() {
+  await closeAllConnections();
+  cache = null; mtime = 0;
+}
 
 export function poolNameForTenant(cid) {
-  return loadPools().tenant_pools?.[cid] || 'lab';
+  const cfg = loadPools();
+  return cfg.tenant_pools?.[cid] || 'lab';
 }
 
 export function poolForTenant(cid) {
@@ -63,10 +94,13 @@ export function siteUrlForTenant(cid) {
   return poolForTenant(cid)?.site_url || process.env.WISP_SITE_URL || null;
 }
 
+export function getStoreConfig(poolName, n) {
+  const cfg = loadPools();
+  return cfg.pools?.[poolName]?.stores?.[String(n)] || null;
+}
 function shardCfg(cid, n) {
   return poolForTenant(cid)?.stores?.[String(n)] || null;
 }
-
 export function isShardConfigured(n, cid) {
   if (process.env.LAB_TEST_FIXTURES === '1' || process.env.NODE_ENV === 'test') return false;
   if (cid) {
@@ -80,42 +114,38 @@ export function isShardConfigured(n, cid) {
   return false;
 }
 
-const pgPools = new Map();
+export function buildPgConfig(storeCfg, max = 5) {
+  const sslPref = String(storeCfg.ssl ?? 'auto').toLowerCase();
+  const ssl = (sslPref === '1' || sslPref === 'true') ? { rejectUnauthorized: false } : false;
+  return {
+    host: storeCfg.host,
+    port: Number(storeCfg.port),
+    user: storeCfg.user,
+    password: storeCfg.password,
+    database: storeCfg.db || 'postgres',
+    ssl,
+    max,
+    connectionTimeoutMillis: 8000
+  };
+}
 
 function pgPool(cid, n) {
   const cfg = shardCfg(cid, n);
-  if (!cfg) throw new Error(`store-${n} not configured for ${cid}`);
-  const key = `${poolNameForTenant(cid)}:${n}`;
-  if (!pgPools.has(key)) {
-    const sslPref = String(cfg.ssl ?? 'auto').toLowerCase();
-    const ssl = sslPref === '1' || sslPref === 'true' ? { rejectUnauthorized: false } : false;
-    pgPools.set(key, new pg.Pool({
-      host: cfg.host, port: Number(cfg.port), user: cfg.user, password: cfg.password,
-      database: cfg.db || 'postgres', ssl, max: 5,
-    }));
-  }
+  if (!cfg) throw new Error('store-' + n + ' not configured for ' + cid);
+  const key = poolNameForTenant(cid) + ':' + n;
+  if (!pgPools.has(key)) pgPools.set(key, new pg.Pool(buildPgConfig(cfg, 5)));
   return pgPools.get(key);
 }
 
 async function ensure(cid, n) {
   const pool = pgPool(cid, n);
-  await pool.query(`
-    CREATE SCHEMA IF NOT EXISTS store_${n};
-    CREATE TABLE IF NOT EXISTS store_${n}.records (
-      tenant text NOT NULL, generation integer NOT NULL, collection text NOT NULL,
-      id text NOT NULL, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
-      PRIMARY KEY (tenant, generation, collection, id)
-    );
-  `);
+  await pool.query('CREATE SCHEMA IF NOT EXISTS store_' + n + '; CREATE TABLE IF NOT EXISTS store_' + n + '.records (tenant text NOT NULL, generation integer NOT NULL, collection text NOT NULL, id text NOT NULL, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (tenant, generation, collection, id));');
 }
 
 export async function loadShardData(n, cid, generation) {
   const pool = pgPool(cid, n);
   await ensure(cid, n);
-  const { rows } = await pool.query(
-    `SELECT collection, id, data FROM store_${n}.records WHERE tenant=$1 AND generation=$2 ORDER BY collection,id`,
-    [cid, generation]
-  );
+  const { rows } = await pool.query('SELECT collection, id, data FROM store_' + n + '.records WHERE tenant=$1 AND generation=$2 ORDER BY collection,id', [cid, generation]);
   const collections = Object.create(null);
   for (const r of rows) (collections[r.collection] ??= []).push({ ...r.data, id: r.id });
   return { collections: { ...collections } };
@@ -127,17 +157,11 @@ export async function saveShardData(n, cid, generation, data) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query(`DELETE FROM store_${n}.records WHERE tenant=$1 AND generation=$2`, [cid, generation]);
+    await client.query('DELETE FROM store_' + n + '.records WHERE tenant=$1 AND generation=$2', [cid, generation]);
     for (const [col, docs] of Object.entries(data.collections || {})) {
       for (const doc of docs) {
         const { id, ...rest } = doc;
-        await client.query(
-          `INSERT INTO store_${n}.records (tenant, generation, collection, id, data)
-           VALUES ($1,$2,$3,$4,$5::jsonb)
-           ON CONFLICT (tenant, generation, collection, id)
-           DO UPDATE SET data=EXCLUDED.data, updated_at=now()`,
-          [cid, generation, col, id, JSON.stringify(rest)]
-        );
+        await client.query('INSERT INTO store_' + n + '.records (tenant, generation, collection, id, data) VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT (tenant, generation, collection, id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()', [cid, generation, col, id, JSON.stringify(rest)]);
       }
     }
     await client.query('COMMIT');
@@ -153,27 +177,15 @@ export async function insertShardRecord(n, cid, generation, collection, doc) {
   const pool = pgPool(cid, n);
   await ensure(cid, n);
   const { id, ...rest } = doc;
-  await pool.query(
-    `INSERT INTO store_${n}.records (tenant, generation, collection, id, data)
-     VALUES ($1,$2,$3,$4,$5::jsonb)
-     ON CONFLICT (tenant, generation, collection, id)
-     DO UPDATE SET data=EXCLUDED.data, updated_at=now()`,
-    [cid, generation, collection, id, JSON.stringify(rest)]
-  );
+  await pool.query('INSERT INTO store_' + n + '.records (tenant, generation, collection, id, data) VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT (tenant, generation, collection, id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()', [cid, generation, collection, id, JSON.stringify(rest)]);
 }
 
 export async function shardStamp(n, cid, generation) {
   const pool = pgPool(cid, n);
   await ensure(cid, n);
-  const { rows } = await pool.query(
-    `SELECT count(*)::text AS c, coalesce(max(updated_at)::text,'') AS m
-     FROM store_${n}.records WHERE tenant=$1 AND generation=$2`,
-    [cid, generation]
-  );
-  return `${rows[0].c}:${rows[0].m}`;
+  const { rows } = await pool.query('SELECT count(*)::text AS c, coalesce(max(updated_at)::text,\'\') AS m FROM store_' + n + '.records WHERE tenant=$1 AND generation=$2', [cid, generation]);
+  return rows[0].c + ':' + rows[0].m;
 }
-
-const redisClients = new Map();
 
 export async function getRedis(cid) {
   const pool = poolForTenant(cid);
@@ -181,13 +193,123 @@ export async function getRedis(cid) {
   if (!url) throw new Error('No REDIS_URL for tenant ' + cid);
   const key = poolNameForTenant(cid);
   if (!redisClients.has(key)) {
-    const c = createClient({
-      url,
-      socket: { connectTimeout: 3000, reconnectStrategy: r => r > 3 ? false : Math.min(r * 500, 2000) }
-    });
+    const c = createClient({ url, socket: { connectTimeout: 3000, reconnectStrategy: r => r > 3 ? false : Math.min(r * 500, 2000) } });
     c.on('error', e => console.error('Redis error:', e.message));
     await c.connect();
     redisClients.set(key, c);
   }
   return redisClients.get(key);
+}
+
+export async function testStoreConfig(storeCfg) {
+  if (!storeCfg || !storeCfg.host || !storeCfg.user || !storeCfg.password || !Number(storeCfg.port)) return { ok: false, error: 'incomplete' };
+  const t0 = Date.now();
+  const pool = new pg.Pool(buildPgConfig(storeCfg, 1));
+  try {
+    await pool.query('SELECT 1');
+    return { ok: true, ms: Date.now() - t0 };
+  } catch (e) {
+    return { ok: false, ms: Date.now() - t0, code: e.code || null, error: String(e.message || e).slice(0, 160) };
+  } finally {
+    await pool.end().catch(() => {});
+  }
+}
+
+export async function testRedisUrl(url) {
+  if (!url) return { ok: false, error: 'missing' };
+  const t0 = Date.now();
+  const client = createClient({ url, socket: { connectTimeout: 3000, reconnectStrategy: () => false } });
+  client.on('error', () => {});
+  try {
+    await client.connect();
+    const pong = await client.ping();
+    await client.quit().catch(() => {});
+    return { ok: pong === 'PONG', ms: Date.now() - t0 };
+  } catch (e) {
+    try { await client.disconnect(); } catch {}
+    return { ok: false, ms: Date.now() - t0, error: String(e.message || e).slice(0, 160) };
+  }
+}
+
+export async function storeUsage(storeCfg, n) {
+  const t0 = Date.now();
+  const pool = new pg.Pool(buildPgConfig(storeCfg, 1));
+  try {
+    const sz = await pool.query('SELECT pg_database_size(current_database())::bigint AS b, pg_size_pretty(pg_database_size(current_database())) AS p');
+    let rows = 0, tablePretty = null;
+    const reg = await pool.query('SELECT to_regclass($1) AS reg', ['store_' + n + '.records']);
+    if (reg.rows[0]?.reg) {
+      const c = await pool.query('SELECT count(*)::int AS c FROM store_' + n + '.records');
+      rows = c.rows[0].c;
+      const ts = await pool.query('SELECT pg_size_pretty(pg_total_relation_size(\'store_' + n + '.records\')) AS p');
+      tablePretty = ts.rows[0].p;
+    }
+    return { ok: true, bytes: Number(sz.rows[0].b), pretty: sz.rows[0].p, rows, tablePretty, ms: Date.now() - t0 };
+  } catch (e) {
+    return { ok: false, ms: Date.now() - t0, code: e.code || null, error: String(e.message || e).slice(0, 160) };
+  } finally {
+    await pool.end().catch(() => {});
+  }
+}
+
+export async function migrateShard(poolName, n, newCfg) {
+  const cfg = readPoolsConfig();
+  const oldCfg = cfg.pools?.[poolName]?.stores?.[String(n)];
+  if (!oldCfg) throw new Error('store_not_configured');
+  if (!newCfg || !newCfg.host || !newCfg.user || !newCfg.password || !Number(newCfg.port)) throw new Error('incomplete_new_config');
+  if (String(oldCfg.host) === String(newCfg.host) && Number(oldCfg.port) === Number(newCfg.port) && String(oldCfg.db || 'postgres') === String(newCfg.db || 'postgres') && String(oldCfg.user) === String(newCfg.user)) throw new Error('new_config_identical_use_save');
+  const oldPool = new pg.Pool(buildPgConfig(oldCfg, 2));
+  const newPool = new pg.Pool(buildPgConfig(newCfg, 2));
+  const t0 = Date.now();
+  try {
+    await newPool.query('CREATE SCHEMA IF NOT EXISTS store_' + n + '; CREATE TABLE IF NOT EXISTS store_' + n + '.records (tenant text NOT NULL, generation integer NOT NULL, collection text NOT NULL, id text NOT NULL, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (tenant, generation, collection, id));');
+    await newPool.query('CREATE SCHEMA IF NOT EXISTS lab_state; CREATE TABLE IF NOT EXISTS lab_state.docs (id text PRIMARY KEY, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());');
+
+    let oldRows = [];
+    const regOld = await oldPool.query('SELECT to_regclass($1) AS reg', ['store_' + n + '.records']);
+    if (regOld.rows[0]?.reg) {
+      const r = await oldPool.query('SELECT tenant, generation, collection, id, data, updated_at FROM store_' + n + '.records ORDER BY tenant, generation, collection, id');
+      oldRows = r.rows;
+    }
+    let oldStateRows = [];
+    const regState = await oldPool.query('SELECT to_regclass(\'lab_state.docs\') AS reg');
+    if (regState.rows[0]?.reg) {
+      const r = await oldPool.query('SELECT id, data, updated_at FROM lab_state.docs ORDER BY id');
+      oldStateRows = r.rows;
+    }
+
+    const client = await newPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM store_' + n + '.records');
+      const B = 100;
+      for (let i = 0; i < oldRows.length; i += B) {
+        const batch = oldRows.slice(i, i + B);
+        const vals = []; const params = []; let p = 1;
+        for (const row of batch) {
+          vals.push('($' + (p++) + ', $' + (p++) + ', $' + (p++) + ', $' + (p++) + ', $' + (p++) + '::jsonb, $' + (p++) + ')');
+          params.push(row.tenant, row.generation, row.collection, row.id, JSON.stringify(row.data), row.updated_at);
+        }
+        await client.query('INSERT INTO store_' + n + '.records (tenant, generation, collection, id, data, updated_at) VALUES ' + vals.join(',') + ' ON CONFLICT (tenant, generation, collection, id) DO UPDATE SET data=EXCLUDED.data, updated_at=EXCLUDED.updated_at', params);
+      }
+      await client.query('DELETE FROM lab_state.docs');
+      for (const row of oldStateRows) {
+        await client.query('INSERT INTO lab_state.docs (id, data, updated_at) VALUES ($1,$2::jsonb,$3) ON CONFLICT (id) DO UPDATE SET data=EXCLUDED.data, updated_at=EXCLUDED.updated_at', [row.id, JSON.stringify(row.data), row.updated_at]);
+      }
+      const c1 = await client.query('SELECT count(*)::int AS c FROM store_' + n + '.records');
+      const c2 = await client.query('SELECT count(*)::int AS c FROM lab_state.docs');
+      if (c1.rows[0].c !== oldRows.length) throw new Error('store_count_mismatch');
+      if (c2.rows[0].c !== oldStateRows.length) throw new Error('lab_state_count_mismatch');
+      await client.query('COMMIT');
+      return { ok: true, storeRows: oldRows.length, labStateRows: oldStateRows.length, ms: Date.now() - t0 };
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
+      client.release();
+    }
+  } finally {
+    await oldPool.end().catch(() => {});
+    await newPool.end().catch(() => {});
+  }
 }

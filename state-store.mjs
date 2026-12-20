@@ -42,3 +42,8 @@ export async function stateSave(id, data) {
   await getPool().query(`INSERT INTO lab_state.docs (id,data,updated_at) VALUES ($1,$2::jsonb,now())
     ON CONFLICT (id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()`, [id, JSON.stringify(data)]);
 }
+
+export async function resetStatePool() {
+  if (pool) { try { await pool.end(); } catch {} pool = null; }
+  ensured = false;
+}

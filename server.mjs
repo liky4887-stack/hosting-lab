@@ -13,6 +13,7 @@ import {
   getRedis, poolForTenant, siteUrlForTenant
 } from './pool-db.mjs';
 import { stateEnabled, stateLoad, stateSave } from './state-store.mjs';
+import { gatherInfra, infraBody, infraAction } from './infra.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.SERVER_PORT || process.env.PORT) || 7300;
@@ -129,12 +130,32 @@ table.svc tr:last-child td{border-bottom:0}
 .co .meta{font-size:12px;color:var(--muted)}
 `;
 
+const EXTRA_CSS = `
+select{width:100%;font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#fbf9f4;color:var(--ink)}
+.topo{display:grid;gap:14px}
+.topo-row{display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
+.node{padding:12px 16px;border-radius:14px;border:1px solid var(--line);background:#fff;min-width:170px;text-align:center;font-size:14px}
+.node small{display:block;color:var(--muted);font-size:11px;margin-top:4px}
+.node.ok{border-color:#b7d96b;background:#f7fde6}
+.node.err{border-color:#f3c9c9;background:#fff2f2}
+.node.gateway{background:#17191c;color:#fff}
+.node.gateway small{color:#c9cfd8}
+.arrow{font-size:20px;color:#8a8f98}
+.topo-shards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-top:6px}
+.shard-card{border:1px solid var(--line);border-radius:14px;padding:12px;background:#fff}
+.shard-card.ok{border-color:#cfe6a8}
+.shard-card.err{border-color:#f3c9c9}
+.shard-edit{margin-top:10px;border-top:1px dashed var(--line);padding-top:10px}
+.shard-edit summary{cursor:pointer;font-size:13px;font-weight:600}
+.shard-edit input,.shard-edit select{margin-bottom:6px}
+`;
+
 function pageLayout({ title, body, user }) {
   const nav = user
-    ? `<span class="badge">${user.role === 'owner' ? 'المالك' : 'شركة: ' + esc(user.tenant)}</span>
+    ? `${user.role === 'owner' ? '<a class="btn alt small" href="/infrastructure">خريطة الاتصالات</a> ' : ''}<span class="badge">${user.role === 'owner' ? 'المالك' : 'شركة: ' + esc(user.tenant)}</span>
        <form method="post" action="/session/logout" style="display:inline"><button class="btn alt small" type="submit">خروج</button></form>`
     : '';
-  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} — مختبر الاستضافة</title><style>${BASE_CSS}</style></head><body><div class="wrap"><header class="top"><div class="brand"><div class="mark">H</div><div>مختبر الاستضافة<small>لوحة إدارة حقيقية</small></div></div><div class="row">${nav}</div></header>${body}</div></body></html>`;
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} — مختبر الاستضافة</title><style>${BASE_CSS}${EXTRA_CSS}</style></head><body><div class="wrap"><header class="top"><div class="brand"><div class="mark">H</div><div>مختبر الاستضافة<small>لوحة إدارة حقيقية</small></div></div><div class="row">${nav}</div></header>${body}</div></body></html>`;
 }
 
 function loginPage(error) {
@@ -453,6 +474,31 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/diag/db' && req.method === 'GET') {
       if (!owner) return plain(res, 404, 'غير موجود');
       return json(res, 200, await diagDb());
+    }
+
+    if (owner && url.pathname === '/infrastructure' && req.method === 'GET') {
+      const pool = url.searchParams.get('pool') || 'lab';
+      const infra = await gatherInfra(pool);
+      if (!infra.ok) return plain(res, 404, 'المجمّعة غير موجودة');
+      const body = infraBody({ infra, poolName: pool, notice: url.searchParams.get('notice'), error: url.searchParams.get('err') });
+      return html(res, 200, pageLayout({ title: 'خريطة الاتصالات', user: session, body }));
+    }
+    if (owner && url.pathname === '/api/infrastructure' && req.method === 'GET') {
+      const pool = url.searchParams.get('pool') || 'lab';
+      const infra = await gatherInfra(pool);
+      return json(res, infra.ok ? 200 : 404, infra);
+    }
+    if (owner && url.pathname.startsWith('/infrastructure/') && req.method === 'POST') {
+      const m = url.pathname.match(/^\/infrastructure\/(store\/([1-9])\/(save|replace)|redis\/save|site\/save)$/);
+      if (m) {
+        const f = parseForm(await readBody(req));
+        let action = 'unknown', n = null;
+        if (m[1].startsWith('store/')) { n = Number(m[2]); action = m[3] === 'replace' ? 'replace_store' : 'save_store'; }
+        else if (m[1] === 'redis/save') action = 'save_redis';
+        else if (m[1] === 'site/save') action = 'save_site';
+        const result = await infraAction({ action, n, f });
+        return redirect(res, result.location);
+      }
     }
 
     if (url.pathname === '/' && req.method === 'GET') {
