@@ -17,6 +17,7 @@ import { stateEnabled, stateLoad, stateSave, resetStatePool } from './state-stor
 import { startSupportKeepalive } from './support-store.mjs';
 import { page, loginPage, dashboardPage, companyPage, erpPage } from './views.mjs';
 import { getErpLink, saveErpLink, syncErp, daysLeft, trialState, countSynced } from './erp.mjs';
+import { handleBridge, attachUpgradeProxy } from './bridge.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.SERVER_PORT || process.env.PORT) || 7300;
@@ -508,6 +509,7 @@ const server = http.createServer(async (req, res) => {
       catch (e) { return redirect(res, '/companies/' + encodeURIComponent(cid) + '?err=' + encodeURIComponent(e.message || 'فشل')); }
     }
 
+    if (await handleBridge(req, res, url, { owner, session })) return;
     return plain(res, 404, 'غير موجود');
   } catch (e) {
     console.error('request error:', e && e.stack || e);
@@ -515,6 +517,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+attachUpgradeProxy(server);
 try { startSupportKeepalive(); } catch {}
 const bindHost = PUBLIC_MODE ? '0.0.0.0' : '127.0.0.1';
 server.listen(PORT, bindHost, () => {
