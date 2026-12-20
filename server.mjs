@@ -15,7 +15,7 @@ import {
 } from './pool-db.mjs';
 import { stateEnabled, stateLoad, stateSave, resetStatePool } from './state-store.mjs';
 import { startSupportKeepalive } from './support-store.mjs';
-import { page, loginPage, dashboardPage, companyPage } from './views.mjs';
+import { page, loginPage, dashboardPage, companyPage, erpPage } from './views.mjs';
 import { getErpLink, saveErpLink, syncErp, daysLeft, trialState, countSynced } from './erp.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
