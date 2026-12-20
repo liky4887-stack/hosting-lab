@@ -90,13 +90,28 @@ export async function reloadPools() {
 }
 
 export function poolNameForTenant(cid) {
+  if (cid === '__state__' || cid === '__diag__') return 'lab';
   const cfg = loadPools();
-  return cfg.tenant_pools?.[cid] || 'lab';
+  return cfg.tenant_pools?.[cid] || null;
+}
+
+export function ensureCompanyPool(cid) {
+  if (!cid || cid === '__state__' || cid === '__diag__') return null;
+  const cfg = loadPools();
+  const poolName = 'company-' + cid;
+  if (!cfg.pools[poolName]) {
+    cfg.pools[poolName] = { shards: 5, stores: {}, redis_url: null, site_url: null };
+  }
+  cfg.tenant_pools[cid] = poolName;
+  writePoolsConfig(cfg);
+  return poolName;
 }
 
 export function poolForTenant(cid) {
+  const pn = poolNameForTenant(cid);
+  if (!pn) return null;
   const cfg = loadPools();
-  return cfg.pools?.[poolNameForTenant(cid)] || null;
+  return cfg.pools?.[pn] || null;
 }
 
 export function siteUrlForTenant(cid) {
