@@ -17,3 +17,7 @@ pools.json
 .owner-key
 .pools.json.line
 cookies*.txt
+
+.pools.b64
+.owner-key
+.pools.json.line
