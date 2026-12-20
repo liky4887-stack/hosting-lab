@@ -1,23 +1,19 @@
-# Local runtime data: synthetic hosted sites and generated backup snapshots.
-# These are recreated on first run and must never be committed.
-data/
 
 # Env and dependencies
+# Local runtime data: synthetic hosted sites and generated backup snapshots.
+# OS / editor noise
+# These are recreated on first run and must never be committed.
+*.log
+.DS_Store
 .env
 .env.*
-node_modules/
-*.log
-new-results.json
-
-# OS / editor noise
-.DS_Store
-Thumbs.db
-cookies.txt
-pools.json
 .owner-key
-.pools.json.line
-cookies*.txt
-
 .pools.b64
-.owner-key
 .pools.json.line
+Thumbs.db
+cookies*.txt
+cookies.txt
+data/
+new-results.json
+node_modules/
+pools.json

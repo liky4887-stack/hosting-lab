@@ -76,8 +76,17 @@ export async function closeAllConnections() {
 }
 
 export async function reloadPools() {
-  await closeAllConnections();
+  const oldPg = Array.from(pgPools.values());
+  const oldRedis = Array.from(redisClients.values());
+  pgPools.clear();
+  redisClients.clear();
   cache = null; mtime = 0;
+  const drain = async () => {
+    for (const p of oldPg) { try { await p.end(); } catch {} }
+    for (const c of oldRedis) { try { await c.quit(); } catch { try { await c.disconnect(); } catch {} } }
+  };
+  const t = setTimeout(() => { drain().catch(() => {}); }, 8000);
+  if (t && t.unref) t.unref();
 }
 
 export function poolNameForTenant(cid) {
