@@ -2,15 +2,22 @@ import fs from 'node:fs';
 import pg from 'pg';
 import { createClient } from 'redis';
 import './env.mjs';
+import { parseJsonSafe } from './safe-json.mjs';
 
 const POOLS_FILE = process.env.LAB_POOLS_FILE || 'pools.json';
 
 if (!fs.existsSync(POOLS_FILE) && process.env.LAB_POOLS_BOOTSTRAP_JSON) {
-  try {
-    fs.writeFileSync(POOLS_FILE, process.env.LAB_POOLS_BOOTSTRAP_JSON, { mode: 0o600 });
-    console.log('Bootstrapped pools.json from LAB_POOLS_BOOTSTRAP_JSON');
-  } catch (e) {
-    console.error('Failed to bootstrap pools.json:', e.message);
+  const raw = process.env.LAB_POOLS_BOOTSTRAP_JSON;
+  const parsed = parseJsonSafe(raw);
+  if (parsed && parsed.pools) {
+    try {
+      fs.writeFileSync(POOLS_FILE, JSON.stringify(parsed), { mode: 0o600 });
+      console.log('Bootstrapped pools.json from LAB_POOLS_BOOTSTRAP_JSON (parsed)');
+    } catch (e) {
+      console.error('Failed to write pools.json:', e.message);
+    }
+  } else {
+    console.error('LAB_POOLS_BOOTSTRAP_JSON is not valid JSON. Length:', raw.length, 'Start:', JSON.stringify(raw.slice(0, 40)));
   }
 }
 
