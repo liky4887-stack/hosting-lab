@@ -22,6 +22,7 @@ import { createProviderStatus } from './provider-status.mjs';
 import { loadAccess, tenantRoute } from './access.mjs';
 import { loadAdaptersFromEnv } from './adapters.mjs';
 import { isShardConfigured, loadShardData, saveShardData, insertShardRecord, shardStamp, getRedis, poolForTenant, siteUrlForTenant } from './pool-db.mjs';
+import { stateEnabled, stateLoad, stateSave } from './state-store.mjs';
 const redisEnabled = (cid) => Boolean(poolForTenant(cid)?.redis_url || process.env.REDIS_URL) && process.env.LAB_TEST_FIXTURES !== '1' && process.env.NODE_ENV !== 'test';
 const storeNumber = (slot) => Number(String(slot).split('-')[1]);
 import { components, loginPage, operationsPage } from './operations.mjs';
@@ -143,6 +144,7 @@ const checkpointsDir = (slot) => path.join(DATA, 'checkpoints', slot);
 const toArNum = (n) => String(n).replace(/[0-9]/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)]);
 
 async function readProvider() {
+  if (stateEnabled()) { const d = await stateLoad('provider'); if (d) return d; }
   try {
     return JSON.parse(await fs.readFile(providerFile(), 'utf8'));
   } catch (e) {
@@ -151,6 +153,7 @@ async function readProvider() {
   }
 }
 async function writeProvider(p) {
+  if (stateEnabled()) await stateSave('provider', p);
   await atomicJson(providerFile(), p);
 }
 async function ensureProvider() {
@@ -211,6 +214,7 @@ function computeAlerts(p) {
 // The registry records which simulated services exist per account and the
 // pipeline runs that created them. It is local runtime state (gitignored).
 async function readRegistry() {
+  if (stateEnabled()) { const d = await stateLoad('registry'); if (d) return d; }
   try {
     return JSON.parse(await fs.readFile(registryFile(), 'utf8'));
   } catch (e) {
@@ -219,6 +223,7 @@ async function readRegistry() {
   }
 }
 async function writeRegistry(reg) {
+  if (stateEnabled()) await stateSave('registry', reg);
   await atomicJson(registryFile(), reg);
 }
 async function getServices(cid) {
@@ -1278,6 +1283,7 @@ const plain = (res, status, text) => {
 
 const bindingsFile = path.join(DATA,'tenant-bindings.json');
 async function tenantBindings() {
+  if (stateEnabled()) { const d = await stateLoad('tenant-bindings'); if (d) return d; }
   try { return JSON.parse(await fs.readFile(bindingsFile,'utf8')); }
   catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
 }

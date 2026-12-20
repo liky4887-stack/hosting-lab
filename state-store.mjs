@@ -1,0 +1,44 @@
+import './env.mjs';
+import pg from 'pg';
+import { poolForTenant } from './pool-db.mjs';
+
+let pool = null, ensured = false;
+
+export function stateEnabled() {
+  if (process.env.LAB_TEST_FIXTURES === '1' || process.env.NODE_ENV === 'test') return false;
+  if (process.env.LAB_STATE_IN_DB === '0') return false;
+  if (process.env.LAB_STATE_IN_DB === '1') return true;
+  return process.env.LAB_PUBLIC_MODE === '1';
+}
+
+function getPool() {
+  if (pool) return pool;
+  const s = poolForTenant('__state__')?.stores?.['1'];
+  if (!s) throw new Error('no lab pool store-1');
+  const p = String(s.ssl ?? 'auto').toLowerCase();
+  const ssl = (p === '1' || p === 'true') ? { rejectUnauthorized: false } : false;
+  pool = new pg.Pool({ host: s.host, port: Number(s.port), user: s.user, password: s.password, database: s.db || 'postgres', ssl, max: 2 });
+  return pool;
+}
+
+async function ensure() {
+  if (ensured) return;
+  await getPool().query(`CREATE SCHEMA IF NOT EXISTS lab_state;
+    CREATE TABLE IF NOT EXISTS lab_state.docs (
+      id text PRIMARY KEY, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());`);
+  ensured = true;
+}
+
+export async function stateLoad(id) {
+  if (!stateEnabled()) return null;
+  await ensure();
+  const { rows } = await getPool().query('SELECT data FROM lab_state.docs WHERE id=$1', [id]);
+  return rows[0]?.data ?? null;
+}
+
+export async function stateSave(id, data) {
+  if (!stateEnabled()) return;
+  await ensure();
+  await getPool().query(`INSERT INTO lab_state.docs (id,data,updated_at) VALUES ($1,$2::jsonb,now())
+    ON CONFLICT (id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()`, [id, JSON.stringify(data)]);
+}
