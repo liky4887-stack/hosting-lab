@@ -875,11 +875,15 @@ async function createBackup(cid) {
 }
 
 async function ensureSeed() {
-  // No tenant seeding: the default dashboard is a clean, empty view. Only
-  // local directories and the provider-slot file are prepared.
-  await fs.mkdir(DATA, { recursive: true });
-  await loadTenants();
-  await ensureProvider();
+  // REAL MODE: no demo companies, load only registered tenants
+  try {
+    const reg = await readRegistry();
+    for (const [cid, acc] of Object.entries(reg.accounts ?? {})) {
+      if (acc?.profile) COMPANIES[cid] = acc.profile;
+    }
+  } catch (e) {
+    console.error('ensureSeed real load failed:', e.message);
+  }
 }
 
 // ------------------------------------------------------------------ rendering
