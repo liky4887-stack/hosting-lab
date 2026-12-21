@@ -18,3 +18,4 @@ new-results.json
 node_modules/
 pools.json
 mariadb-sources.json
+mariadb-sources.b64
