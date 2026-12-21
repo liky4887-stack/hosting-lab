@@ -322,6 +322,14 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
 
+    // === /api/bridge/* intercept applied ===
+    if (url.pathname.startsWith('/api/bridge/')) {
+      const _bSession = currentSession(req);
+      const _bOwner = _bSession ? _bSession.role === 'owner' : false;
+      if (await handleBridge(req, res, url, { owner: _bOwner, session: _bSession })) return;
+      return plain(res, 404, 'غير موجود');
+    }
+
     const session = currentSession(req);
     if (!session) { if (req.method === 'GET') return redirect(res, '/session/login'); return plain(res, 401, 'يلزم تسجيل الدخول'); }
     const owner = session.role === 'owner';
