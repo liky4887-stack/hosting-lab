@@ -4,6 +4,7 @@ import tls from 'node:tls';
 import net from 'node:net';
 import { getErpLink, syncErp, countSynced, daysLeft, trialState, SYNC_DOCTYPES } from './erp.mjs';
 import { testAllSources, testSource, listSourceIds, getSource } from './mariadb-sources.mjs';
+import { pushSource, pushAll, stageCounts } from './mariadb-bridge.mjs';
 import { DB_STORES } from './shard-format.mjs';
 import { isShardConfigured, loadShardData } from './pool-db.mjs';
 
@@ -163,6 +164,32 @@ export async function handleBridge(req, res, url, ctx) {
     const link = await getErpLink(TENANT);
     const synced = await countSynced(TENANT).catch(() => ({}));
     return json(res, 200, safeLink(link, synced));
+  }
+
+  if (p === '/api/bridge/mariadb/stage' && req.method === 'GET') {
+    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    const ids = listSourceIds();
+    const out = [];
+    for (const id of ids) out.push(await stageCounts(id));
+    return json(res, 200, { sources: out });
+  }
+
+  if (p === '/api/bridge/mariadb/sync' && req.method === 'POST') {
+    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    const source = url.searchParams.get('source') || '';
+    const wipe = url.searchParams.get('wipe') === '1';
+    const dryRun = url.searchParams.get('dryRun') === '1';
+    const batchSize = Math.min(1000, Math.max(1, Number(url.searchParams.get('batch') || 200)));
+    try {
+      if (!source || source === 'all') {
+        const results = await pushAll({ wipe, dryRun, batchSize });
+        return json(res, 200, { results });
+      }
+      const result = await pushSource(source, { wipe, dryRun, batchSize });
+      return json(res, 200, { result });
+    } catch (e) {
+      return json(res, 500, { error: String(e.message || e).slice(0, 200) });
+    }
   }
 
   if (p === '/api/bridge/collections' && req.method === 'GET') {
