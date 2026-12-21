@@ -54,6 +54,7 @@ doctype,collection,id
 
 # Rig -> rig_rig
 doctype,collection,id,idx,name,owner,creation,location,modified,rig_name,rig_type,docstatus,modified_by,is_pilot_rig,current_status,maintenance_company,maintenance_warehouse,maintenance_cost_center,maintenance_expense_account,_source
+Rig,rig_rig,Rig 02,0,Rig 02,lamo.sk.ha.lil@gmail.com,2026-12-22 01:38:55.930747,,2026-12-22 01:38:55.930747,Rig 02,Land,0,lamo.sk.ha.lil@gmail.com,1,Operating,,,,,supabase:store-4
 Rig,rig_rig,Rig 01,0,Rig 01,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:05.477119,Offline,2026-12-22 00:55:05.477119,Rig 01,Land,0,lamo.sk.ha.lil@gmail.com,0,Operating,,,,,supabase:store-3
 
 # Rig Hours Entry -> rig_rig_hours_entry
