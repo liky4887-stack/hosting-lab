@@ -1,0 +1,76 @@
+# Company -> erp_company
+doctype,collection,id,name,country,syncedAt,company_name,default_currency,_source
+Company,erp_company,Yuim,Yuim,Libya,2026-12-21T13:01:19.672Z,Yuim,LYD,supabase:store-2
+
+# User -> erp_user
+doctype,collection,id,name,email,enabled,syncedAt,full_name,_source
+User,erp_user,lamo.sk.ha.lil@gmail.com,lamo.sk.ha.lil@gmail.com,lamo.sk.ha.lil@gmail.com,1,2026-12-21T13:01:22.445Z,Dgc Dcjm,supabase:store-2
+
+# Customer -> erp_customer
+doctype,collection,id
+
+# Supplier -> erp_supplier
+doctype,collection,id
+
+# Item -> erp_item
+doctype,collection,id
+
+# Automation Report -> rig_automation_report
+doctype,collection,id
+
+# Code Class -> rig_code_class
+doctype,collection,id
+
+# Controlled Document -> rig_controlled_document
+doctype,collection,id
+
+# Copilot Proposal -> rig_copilot_proposal
+doctype,collection,id
+
+# Crew Certificate -> rig_crew_certificate
+doctype,collection,id
+
+# Crew Member -> rig_crew_member
+doctype,collection,id
+
+# Daily Report -> rig_daily_report
+doctype,collection,id
+
+# HSE Incident -> rig_hse_incident
+doctype,collection,id
+
+# IADC Code -> rig_iadc_code
+doctype,collection,id
+
+# Maintenance Rule -> rig_maintenance_rule
+doctype,collection,id
+
+# Rate Tier -> rig_rate_tier
+doctype,collection,id
+
+# Repair Log -> rig_repair_log
+doctype,collection,id
+
+# Rig -> rig_rig
+doctype,collection,id
+
+# Rig Hours Entry -> rig_rig_hours_entry
+doctype,collection,id
+
+# Rig Maintenance Order -> rig_rig_maintenance_order
+doctype,collection,id
+
+# Rig Maintenance Reversal -> rig_rig_maintenance_reversal
+doctype,collection,id
+
+# Rig Meter Reading -> rig_rig_meter_reading
+doctype,collection,id
+
+# Rig Status Change -> rig_rig_status_change
+doctype,collection,id
+
+# Spare Part -> rig_spare_part
+doctype,collection,id
+
+# WITSML Curve Map -> rig_witsml_curve_map
+doctype,collection,id
