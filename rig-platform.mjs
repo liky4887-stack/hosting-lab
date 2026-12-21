@@ -13,9 +13,7 @@ export const RIG_DOCTYPES = [
   { doctype: 'Crew Certificate', collection: 'rig_crew_certificate' },
   { doctype: 'Crew Member', collection: 'rig_crew_member' },
   { doctype: 'Daily Report', collection: 'rig_daily_report' },
-  { doctype: 'Daily Report Activity', collection: 'rig_daily_report_activity' },
-  { doctype: 'Daily Report Crew', collection: 'rig_daily_report_crew' },
-  { doctype: 'HSE Incident', collection: 'rig_hse_incident' },
+  // child tables removed: Daily Report Activity, Daily Report Crew (fetched via parent Daily Report)  { doctype: 'HSE Incident', collection: 'rig_hse_incident' },
   { doctype: 'IADC Code', collection: 'rig_iadc_code' },
   { doctype: 'Maintenance Rule', collection: 'rig_maintenance_rule' },
   { doctype: 'Rate Tier', collection: 'rig_rate_tier' },
@@ -42,7 +40,7 @@ async function putDoc(cid, collection, doc, useMariaDb) {
 
 export async function syncRigPlatform(cid, link, { useMariaDb = true } = {}) {
   const result = { at: new Date().toISOString(), cid, useMariaDb: Boolean(useMariaDb && listSourceIds().length), appInstalled: null, doctypes: {}, total: 0, errors: 0 };
-  try { await erpRequest(link, '/api/method/rig_platform.api.overview'); result.appInstalled = true; }
+  try { await erpRequest(link, '/api/resource/Rig?limit_page_length=1&fields=%5B%22name%22%5D'); result.appInstalled = true; }
   catch (e) { result.appInstalled = false; result.appError = String(e.message || e).slice(0, 200); }
 
   for (const dt of RIG_DOCTYPES) {
