@@ -34,7 +34,8 @@ doctype,collection,id
 doctype,collection,id
 
 # Daily Report -> rig_daily_report
-doctype,collection,id
+doctype,collection,id,idx,rig,name,tour,owner,payload,creation,modified,tour_end,app_build,client_id,docstatus,signed_by,well_name,toolpusher,tour_start,fingerprint,modified_by,report_date,signer_role,amended_from,hours_standby,reopen_reason,report_number,total_daywork,days_since_lta,hours_without_dp,operator_company,hours_operator_dp,operator_rep_name,contractor_company,hours_contractor_dp,_source
+Daily Report,rig_daily_report,1,0,Rig 01,1,Tour 1,lamo.sk.ha.lil@gmail.com,,2026-12-22 00:55:24.012602,2026-12-22 00:55:24.012602,2026-12-21 18:00:00,,,0,,,,2026-12-21 06:00:00,,lamo.sk.ha.lil@gmail.com,2026-12-21,Company man,,0,,,0,0,0,,0,,,0,supabase:store-4
 
 # HSE Incident -> rig_hse_incident
 doctype,collection,id
@@ -52,7 +53,8 @@ doctype,collection,id
 doctype,collection,id
 
 # Rig -> rig_rig
-doctype,collection,id
+doctype,collection,id,idx,name,owner,creation,location,modified,rig_name,rig_type,docstatus,modified_by,is_pilot_rig,current_status,maintenance_company,maintenance_warehouse,maintenance_cost_center,maintenance_expense_account,_source
+Rig,rig_rig,Rig 01,0,Rig 01,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:05.477119,Offline,2026-12-22 00:55:05.477119,Rig 01,Land,0,lamo.sk.ha.lil@gmail.com,0,Operating,,,,,supabase:store-3
 
 # Rig Hours Entry -> rig_rig_hours_entry
 doctype,collection,id
