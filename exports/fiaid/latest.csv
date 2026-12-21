@@ -35,7 +35,7 @@ doctype,collection,id
 
 # Daily Report -> rig_daily_report
 doctype,collection,id,name,owner,creation,modified,modified_by,docstatus,idx,rig,report_date,report_number,well_name,operator_company,contractor_company,toolpusher,tour,tour_start,tour_end,hours_contractor_dp,hours_operator_dp,hours_without_dp,hours_standby,total_daywork,days_since_lta,payload,signed_by,signer_role,operator_rep_name,app_build,fingerprint,client_id,reopen_reason,amended_from,_source,_updatedAt
-Daily Report,rig_daily_report,1,1,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:24.012602,2026-12-22 00:55:24.012602,lamo.sk.ha.lil@gmail.com,0,0,Rig 01,2026-12-21,,,,,,Tour 1,2026-12-21 06:00:00,2026-12-21 18:00:00,0,0,0,0,0,0,,,Company man,,,,,,,shard:fb03,"""2026-12-21T23:20:35.000Z"""
+Daily Report,rig_daily_report,1,1,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:24.012602,2026-12-22 00:55:24.012602,lamo.sk.ha.lil@gmail.com,0,0,Rig 01,2026-12-21,,,,,,Tour 1,2026-12-21 06:00:00,2026-12-21 18:00:00,0,0,0,0,0,0,,,Company man,,,,,,,shard:fb03,"""2026-12-21T23:21:35.000Z"""
 
 # HSE Incident -> rig_hse_incident
 doctype,collection,id
