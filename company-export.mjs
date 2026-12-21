@@ -59,12 +59,19 @@ export async function pushCompanyCsvToGitHub(cid, csv) {
   };
 
   let sha;
+  let currentContent = null;
   let r = await fetch(`${api}?ref=${encodeURIComponent(branch)}`, { headers });
   if (r.ok) {
     const j = await r.json();
     sha = j.sha;
+    if (j.content && j.encoding === "base64") {
+      try { currentContent = Buffer.from(j.content, "base64").toString("utf8"); } catch {}
+    }
   } else if (r.status !== 404) {
     throw new Error('GitHub GET failed: ' + r.status);
+  }
+  if (currentContent === csv) {
+    return { ok: true, skipped: 'unchanged', sha };
   }
 
   const body = {

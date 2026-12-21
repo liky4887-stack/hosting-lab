@@ -185,6 +185,22 @@ export async function handleBotRoutes(req, res, url, ctx) {
     }
   }
 
+  const refreshMatch = p.match(/^\/api\/bridge\/company\/([a-z0-9-]{1,40})\/refresh$/);
+  if (refreshMatch && req.method === 'POST') {
+    const cid = refreshMatch[1];
+    if (ctx?.apiKey && ctx.apiKey.cid !== cid) return json(res, 403, { error: 'cid mismatch' });
+    const _scopes = ctx?.apiKey?.scopes || [];
+    const _okWrite = Boolean(ctx?.owner) || (ctx?.apiKey && ctx.apiKey.cid === cid && _scopes.includes('write'));
+    if (!_okWrite) return json(res, 401, { error: 'unauthorized' });
+    try {
+      const { syncOneCompany } = await import('./sync-bot.mjs');
+      const result = await syncOneCompany(cid);
+      return json(res, 200, { ok: true, ...result });
+    } catch (e) {
+      return json(res, 500, { error: String(e.message || e).slice(0, 200) });
+    }
+  }
+
   const githubExportMatch = p.match(/^\/api\/bridge\/company\/([a-z0-9-]{1,40})\/export\/github$/);
   if (githubExportMatch && req.method === 'POST') {
         const cid = githubExportMatch[1];

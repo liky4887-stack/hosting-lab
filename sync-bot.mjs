@@ -7,7 +7,20 @@ import { syncRigPlatform } from './rig-platform.mjs';
 import { buildCompanyCsv, pushCompanyCsvToGitHub } from './company-export.mjs';
 import { stateEnabled, stateLoad } from './state-store.mjs';
 
-const INTERVAL_MS = Number(process.env.SYNC_BOT_INTERVAL_MS || 15 * 60 * 1000);
+const pendingTimers = new Map();
+const INTERVAL_MS = Number(process.env.SYNC_BOT_INTERVAL_MS || 60 * 1000);
+export function scheduleSync(cid, delayMs = 3000) {
+  if (pendingTimers.has(cid)) return { coalesced: true, cid };
+  const timer = setTimeout(async () => {
+    pendingTimers.delete(cid);
+    try { await syncOneCompany(cid); }
+    catch (e) { console.error(`[syncbot] on-demand ${cid} failed:`, e.message); }
+  }, delayMs);
+  timer.unref?.();
+  pendingTimers.set(cid, { timer });
+  return { queued: true, cid, delay_ms: delayMs };
+}
+
 let timer = null;
 
 async function loadCompanies() {
@@ -22,41 +35,42 @@ async function loadCompanies() {
   } catch { return {}; }
 }
 
+export async function syncOneCompany(cid) {
+  const r = { cid };
+  try {
+    const link = await getErpLink(cid);
+    if (!link) { r.sync = { skipped: "no erp_link" }; }
+    else {
+      const s = await syncRigPlatform(cid, link, { useMariaDb: true });
+      r.sync = { total: s.total, errors: s.errors, appInstalled: s.appInstalled };
+    }
+  } catch (e) { r.sync = { error: String(e.message || e).slice(0, 200) }; }
+
+  try {
+    const csv = await buildCompanyCsv(cid);
+    r.csv = { bytes: Buffer.byteLength(csv, "utf8"), lines: csv.split("\n").length };
+    if (process.env.GITHUB_EXPORT_TOKEN) {
+      const res = await pushCompanyCsvToGitHub(cid, csv);
+      r.github = res;
+    } else {
+      r.github = { skipped: "GITHUB_EXPORT_TOKEN not set" };
+    }
+  } catch (e) {
+    r.csv = r.csv || { error: String(e.message || e).slice(0, 200) };
+    r.github = r.github || { error: String(e.message || e).slice(0, 200) };
+  }
+
+  const gtag = r.github?.ok ? "ok" : (r.github?.skipped || "skip");
+  const stag = r.sync?.total !== undefined ? r.sync.total : (r.sync?.skipped || "err");
+  console.log(`[syncbot] ${cid} sync=${stag} github=${gtag}`);
+  return r;
+}
+
 export async function syncAll() {
   const companies = await loadCompanies();
   const out = { at: new Date().toISOString(), results: [] };
-
   for (const cid of Object.keys(companies)) {
-    const r = { cid };
-
-    try {
-      const link = await getErpLink(cid);
-      if (!link) {
-        r.sync = { skipped: 'no erp_link' };
-      } else {
-        const s = await syncRigPlatform(cid, link, { useMariaDb: true });
-        r.sync = { total: s.total, errors: s.errors, appInstalled: s.appInstalled };
-      }
-    } catch (e) {
-      r.sync = { error: String(e.message || e).slice(0, 200) };
-    }
-
-    try {
-      const csv = await buildCompanyCsv(cid);
-      r.csv = { bytes: Buffer.byteLength(csv, 'utf8'), lines: csv.split('\n').length };
-
-      if (process.env.GITHUB_EXPORT_TOKEN) {
-        const res = await pushCompanyCsvToGitHub(cid, csv);
-        r.github = { ok: true, commit: res?.commit?.sha || null };
-      } else {
-        r.github = { skipped: 'GITHUB_EXPORT_TOKEN not set' };
-      }
-    } catch (e) {
-      r.csv = r.csv || { error: String(e.message || e).slice(0, 200) };
-      r.github = r.github || { error: String(e.message || e).slice(0, 200) };
-    }
-
-    out.results.push(r);
+    out.results.push(await syncOneCompany(cid));
   }
   return out;
 }

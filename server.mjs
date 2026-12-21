@@ -305,6 +305,21 @@ const server = http.createServer(async (req, res) => {
       let payload = {};
       try { payload = JSON.parse(await readBody(req) || '{}'); } catch { return plain(res, 400, 'bad json'); }
       if (payload.event === 'Webhook Validate') return plain(res, 200, 'OK');
+      const eventType = payload.event || payload.webhook_docevent || payload.event_type || '';
+      const eventDoctype = payload.webhook_doctype || payload.doctype || '';
+      const dataEvents = ['after_insert', 'on_update', 'on_submit', 'on_cancel', 'on_trash'];
+      if (dataEvents.includes(eventType)) {
+        const cid2 = url.searchParams.get('cid') || 'fiaid';
+        try {
+          const { scheduleSync } = await import('./sync-bot.mjs');
+          const result = scheduleSync(cid2, 3000);
+          console.log('[webhook]', eventDoctype || 'doc', eventType, 'for', cid2, '->', result.queued ? 'queued' : 'coalesced');
+          return json(res, 200, { ok: true, queued: result.queued, coalesced: result.coalesced, cid: cid2 });
+        } catch (e) {
+          console.error('webhook scheduleSync failed:', e.message);
+          return json(res, 200, { ok: true, error: 'schedule failed' });
+        }
+      }
       const data = payload.data || {};
       const site = data.name || payload.name || payload.site || payload.site_name;
       const cid = url.searchParams.get('cid') || 'fiaid';
