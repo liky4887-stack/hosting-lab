@@ -1,4 +1,4 @@
-import { withSource, listSourceIds } from './mariadb-sources.mjs';
+import { withSource, listSourceIds, isSourceDisabled } from './mariadb-sources.mjs';
 import { ensureStageTable, pushSource, stageKey } from './mariadb-bridge.mjs';
 import { pickShard } from './mariadb-ring.mjs';
 
@@ -17,7 +17,7 @@ export async function shardUsage() {
       });
       out.push({ source: id, used_mb: Number(r.used_mb || 0), tables: Number(r.tables || 0) });
     } catch (e) {
-      out.push({ source: id, error: String(e.message || e).slice(0, 160) });
+      out.push({ source: id, error: String(e.message || e).slice(0, 160), disabled: isSourceDisabled(id) });
     }
   }
   return out;

@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { addSources } from './mariadb-sources.mjs';
+import { addSources, healthSnapshot, listSourceIds } from './mariadb-sources.mjs';
 import { ringInfo, unifiedPut, unifiedGet, unifiedList, unifiedDelete, unifiedStats, botStatus, botTick, startBot, stopBot } from './mariadb-bot.mjs';
 import { stateEnabled, stateLoad, stateSave } from './state-store.mjs';
 import { getErpLink } from './erp.mjs';
@@ -115,6 +115,11 @@ export async function handleBotRoutes(req, res, url, ctx) {
   if (p === '/api/bridge/bot/tick' && req.method === 'POST') { if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' }); return json(res, 200, await botTick()); }
   if (p === '/api/bridge/bot/start' && req.method === 'POST') { if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' }); return json(res, 200, startBot()); }
   if (p === '/api/bridge/bot/stop' && req.method === 'POST') { if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' }); return json(res, 200, stopBot()); }
+
+  if (p === '/api/bridge/mariadb/health' && req.method === 'GET') {
+    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    return json(res, 200, { health: healthSnapshot(), sources: listSourceIds() });
+  }
 
   if (p === '/api/bridge/mariadb/sources' && req.method === 'POST') {
     if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
