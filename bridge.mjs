@@ -3,6 +3,7 @@ import https from 'node:https';
 import tls from 'node:tls';
 import net from 'node:net';
 import { getErpLink, syncErp, countSynced, daysLeft, trialState, SYNC_DOCTYPES } from './erp.mjs';
+import { testAllSources, testSource, listSourceIds, getSource } from './mariadb-sources.mjs';
 import { DB_STORES } from './shard-format.mjs';
 import { isShardConfigured, loadShardData } from './pool-db.mjs';
 
@@ -114,6 +115,33 @@ async function proxyToErp(req, res, url, link) {
 
 export async function handleBridge(req, res, url, ctx) {
   const p = url.pathname;
+
+  if (p === '/api/bridge/mariadb' && req.method === 'GET') {
+    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    const ids = listSourceIds();
+    const results = await testAllSources();
+    const byId = Object.fromEntries(results.map(r => [r.id, r]));
+    const sources = ids.map(id => {
+      const s = getSource(id);
+      return {
+        id,
+        label: s.label,
+        host: s.host,
+        port: s.port,
+        database: s.database,
+        user: s.user,
+        status: byId[id],
+      };
+    });
+    return json(res, 200, { sources });
+  }
+
+  if (p.startsWith('/api/bridge/mariadb/') && p.endsWith('/ping') && req.method === 'GET') {
+    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    const id = p.slice('/api/bridge/mariadb/'.length, -'/ping'.length);
+    const r = await testSource(id);
+    return json(res, r.ok ? 200 : 502, r);
+  }
 
   if (p === '/api/bridge/status' && req.method === 'GET') {
     const link = await getErpLink(TENANT);

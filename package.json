@@ -23,6 +23,7 @@
   },
   "homepage": "https://github.com/liky4887-stack/hosting-lab#readme",
   "dependencies": {
+    "mysql2": "^3.27.0",
     "pg": "^8.23.1",
     "redis": "^6.4.0"
   }
