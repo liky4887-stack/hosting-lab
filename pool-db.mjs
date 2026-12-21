@@ -228,14 +228,15 @@ export async function getRedis(cid) {
 export async function testStoreConfig(storeCfg) {
   if (!storeCfg || !storeCfg.host || !storeCfg.user || !storeCfg.password || !Number(storeCfg.port)) return { ok: false, error: 'incomplete' };
   const t0 = Date.now();
-  const pool = new pg.Pool(buildPgConfig(storeCfg, 1));
+  let pool;
   try {
+    pool = new pg.Pool(buildPgConfig(storeCfg, 1));
     await pool.query('SELECT 1');
     return { ok: true, ms: Date.now() - t0 };
   } catch (e) {
     return { ok: false, ms: Date.now() - t0, code: e.code || null, error: String(e.message || e).slice(0, 160) };
   } finally {
-    await pool.end().catch(() => {});
+    if (pool) await pool.end().catch(() => {});
   }
 }
 

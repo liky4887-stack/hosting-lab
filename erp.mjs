@@ -9,6 +9,15 @@ export const SYNC_DOCTYPES = [
   { doctype: 'Customer', collection: 'erp_customer', fields: ['name','customer_name','customer_group','territory'] },
   { doctype: 'Supplier', collection: 'erp_supplier', fields: ['name','supplier_name','supplier_group'] },
   { doctype: 'Item',     collection: 'erp_item',     fields: ['name','item_code','item_name','item_group','stock_uom'] },
+  { doctype: 'Rig', collection: 'rig_rig', fields: ['name','rig_name','current_status','rig_type','location','is_pilot_rig','modified'] },
+  { doctype: 'Daily Report', collection: 'rig_daily_report', fields: ['name','rig','report_date','tour','docstatus','fingerprint','total_daywork','modified'] },
+  { doctype: 'Copilot Proposal', collection: 'rig_copilot_proposal', fields: ['name','requester','status','ai_drafted','modified'] },
+  { doctype: 'Controlled Document', collection: 'rig_controlled_document', fields: ['name','title','doc_kind','revision','rig','modified'] },
+  { doctype: 'Spare Part', collection: 'rig_spare_part', fields: ['name','part_code','part_name','rig','on_hand','reorder_level','modified'] },
+  { doctype: 'Maintenance Rule', collection: 'rig_maintenance_rule', fields: ['name','rig','equipment','interval_hours','last_service_date','modified'] },
+  { doctype: 'Crew Member', collection: 'rig_crew_member', fields: ['name','person_name','position','rig','status','modified'] },
+  { doctype: 'Repair Log', collection: 'rig_repair_log', fields: ['name','rig','equipment','repair_date','downtime_hours','repair_cost','part_code','modified'] }
+
 ];
 
 export function daysLeft(trialEndDate) {

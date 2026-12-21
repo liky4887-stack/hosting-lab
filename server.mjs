@@ -393,12 +393,19 @@ const server = http.createServer(async (req, res) => {
         return { id: c.id, name: c.name || c.id, connectedCount, totalCount: g.shards.length + 2, pills };
       }));
       const labG = await gatherCompany('__diag__').catch(() => null);
-      const labPools = readPoolsConfig().pools?.lab;
       let labConnected = 0, labTotal = 7;
-      if (labPools) {
-        const sh = await Promise.all(DB_STORES.map(async (st, i) => { const sc = labPools.stores?.[String(i + 1)]; if (!sc) return false; const t = await testStoreConfig(sc); return Boolean(t.ok); }));
-        labConnected = sh.filter(Boolean).length + (labPools.redis_url ? 1 : 0) + (labPools.site_url ? 1 : 0);
-      }
+      try {
+        const labPools = readPoolsConfig().pools?.lab;
+        if (labPools) {
+          const sh = await Promise.all(DB_STORES.map(async (st, i) => {
+            const sc = labPools.stores?.[String(i + 1)];
+            if (!sc) return false;
+            const t = await testStoreConfig(sc).catch(() => ({ ok: false }));
+            return Boolean(t.ok);
+          }));
+          labConnected = sh.filter(Boolean).length + (labPools.redis_url ? 1 : 0) + (labPools.site_url ? 1 : 0);
+        }
+      } catch (e) { console.error('lab summary error:', e && e.stack || e); }
       return html(res, 200, page({ title: 'لوحة التحكم', user: session, body: dashboardPage({ companies: summaries, labSummary: { connected: labConnected, total: labTotal, ok: labConnected > 0 }, notice: url.searchParams.get('notice'), error: url.searchParams.get('err') }) }));
     }
 
