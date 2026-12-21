@@ -31,6 +31,7 @@ const SITE_COLLECTION = 'site_content';
 const CACHE_KEY = 'content';
 const CACHE_TTL_MS = 30000;
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const MAX_SESSIONS = 512;
 const COOKIE_NAME = 'lab_session';
 
 const sessions = new Map();
@@ -38,8 +39,13 @@ const sha256hex = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 
 function loadAccess() {
-  try { const arr = JSON.parse(fs.readFileSync(ACCESS_FILE, 'utf8')); return Array.isArray(arr) ? arr.filter((x) => x && typeof x.sha256 === 'string') : []; }
-  catch { return []; }
+  try {
+    const arr = JSON.parse(fs.readFileSync(ACCESS_FILE, 'utf8'));
+    if (!Array.isArray(arr)) return [];
+    const valid = arr.filter((x) => x && typeof x.sha256 === 'string' && /^[a-f0-9]{64}$/.test(x.sha256) && (x.role === 'owner' || (x.role === 'tenant' && typeof x.tenant === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(x.tenant))));
+    if (valid.length !== arr.length) console.error('loadAccess: dropped ' + (arr.length - valid.length) + ' malformed account entries');
+    return valid;
+  } catch (e) { console.error('loadAccess: failed to read ACCESS_FILE:', e.message); return []; }
 }
 function parseCookies(req) {
   const h = req.headers.cookie || ''; const out = {};
@@ -271,6 +277,7 @@ const server = http.createServer(async (req, res) => {
       const entry = loadAccess().find((a) => a.sha256 === sha256hex(form.key || ''));
       if (!entry) return html(res, 401, loginPage('مفتاح الدخول غير صحيح.'));
       const token = crypto.randomBytes(32).toString('base64url');
+      while (sessions.size >= MAX_SESSIONS) { const oldest = sessions.keys().next().value; if (!oldest) break; sessions.delete(oldest); }
       sessions.set(token, { role: entry.role || 'owner', tenant: entry.tenant || null, expiresAt: Date.now() + SESSION_TTL_MS });
       setSessionCookie(res, token);
       if (entry.role === 'tenant' && entry.tenant) return redirect(res, '/companies/' + encodeURIComponent(entry.tenant));
@@ -540,7 +547,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-attachUpgradeProxy(server);
+attachUpgradeProxy(server, (req) => { try { const s = currentSession(req); return Boolean(s && s.role === 'owner'); } catch { return false; } });
 try { startSupportKeepalive(); } catch {}
 const bindHost = PUBLIC_MODE ? '0.0.0.0' : '127.0.0.1';
 server.listen(PORT, bindHost, () => {

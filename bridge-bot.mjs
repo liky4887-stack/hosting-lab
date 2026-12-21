@@ -1,6 +1,16 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { addSources, healthSnapshot, listSourceIds } from './mariadb-sources.mjs';
+import { createApiKey, listApiKeys, revokeApiKey } from './api-keys.mjs';
+
+function scopeHas(ctx, req) {
+  if (ctx?.owner) return true;
+  if (!ctx?.apiKey) return false;
+  const sc = ctx.apiKey.scopes || [];
+  if (sc.includes('admin')) return true;
+  if (req === 'write') return sc.includes('write');
+  return sc.includes('read') || sc.includes('write');
+}
 import { ringInfo, unifiedPut, unifiedGet, unifiedList, unifiedDelete, unifiedStats, botStatus, botTick, startBot, stopBot } from './mariadb-bot.mjs';
 import { stateEnabled, stateLoad, stateSave } from './state-store.mjs';
 import { getErpLink } from './erp.mjs';
@@ -94,7 +104,8 @@ export async function handleBotRoutes(req, res, url, ctx) {
   }
 
   if (p === '/api/bridge/rig/sync' && req.method === 'POST') {
-    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    if (!scopeHas(ctx, 'write')) return json(res, 401, { error: 'unauthorized' });
+    if (ctx.apiKey && url.searchParams.get('cid') && url.searchParams.get('cid') !== ctx.apiKey.cid) { return json(res, 403, { error: 'cid mismatch' }); }
     let body = {};
     try { body = JSON.parse((await readBody(req)) || '{}'); } catch {}
     const cid = String(body.cid || url.searchParams.get('cid') || DEFAULT_TENANT());
@@ -106,19 +117,41 @@ export async function handleBotRoutes(req, res, url, ctx) {
     } catch (e) { return json(res, 500, { error: String(e.message || e).slice(0, 200) }); }
   }
   if (p === '/api/bridge/rig/status' && req.method === 'GET') {
-    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    if (!scopeHas(ctx, 'read')) return json(res, 401, { error: 'unauthorized' });
+    if (ctx.apiKey && url.searchParams.get('cid') && url.searchParams.get('cid') !== ctx.apiKey.cid) { return json(res, 403, { error: 'cid mismatch' }); }
     const cid = String(url.searchParams.get('cid') || DEFAULT_TENANT());
     return json(res, 200, await rigStatus(cid));
   }
 
-  if (p === '/api/bridge/bot/status' && req.method === 'GET') { if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' }); return json(res, 200, botStatus()); }
-  if (p === '/api/bridge/bot/tick' && req.method === 'POST') { if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' }); return json(res, 200, await botTick()); }
-  if (p === '/api/bridge/bot/start' && req.method === 'POST') { if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' }); return json(res, 200, startBot()); }
-  if (p === '/api/bridge/bot/stop' && req.method === 'POST') { if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' }); return json(res, 200, stopBot()); }
+  if (p === '/api/bridge/bot/status' && req.method === 'GET') { if (!scopeHas(ctx, 'read')) return json(res, 401, { error: 'unauthorized' }); return json(res, 200, botStatus()); }
+  if (p === '/api/bridge/bot/tick' && req.method === 'POST') { if (!scopeHas(ctx, 'write')) return json(res, 401, { error: 'unauthorized' }); return json(res, 200, await botTick()); }
+  if (p === '/api/bridge/bot/start' && req.method === 'POST') { if (!scopeHas(ctx, 'write')) return json(res, 401, { error: 'unauthorized' }); return json(res, 200, startBot()); }
+  if (p === '/api/bridge/bot/stop' && req.method === 'POST') { if (!scopeHas(ctx, 'write')) return json(res, 401, { error: 'unauthorized' }); return json(res, 200, stopBot()); }
 
   if (p === '/api/bridge/mariadb/health' && req.method === 'GET') {
     if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
     return json(res, 200, { health: healthSnapshot(), sources: listSourceIds() });
+  }
+
+  if (p === '/api/bridge/apikeys' && req.method === 'POST') {
+    if (!ctx?.owner) return json(res, 401, { error: 'owner session required' });
+    let body = {};
+    try { body = JSON.parse((await readBody(req)) || '{}'); } catch { return json(res, 400, { error: 'bad json' }); }
+    const cid = String(body.cid || '').trim().toLowerCase();
+    const label = String(body.label || 'unnamed');
+    const scopes = Array.isArray(body.scopes) ? body.scopes : ['read', 'write'];
+    try { return json(res, 200, await createApiKey({ cid, label, scopes })); }
+    catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 200) }); }
+  }
+  if (p === '/api/bridge/apikeys' && req.method === 'GET') {
+    if (!ctx?.owner) return json(res, 401, { error: 'owner session required' });
+    const cid = url.searchParams.get('cid') || '';
+    return json(res, 200, { keys: await listApiKeys(cid || null) });
+  }
+  const revokeMatch = p.match(/^\/api\/bridge\/apikeys\/([a-zA-Z0-9_]+)\/revoke$/);
+  if (revokeMatch && req.method === 'POST') {
+    if (!ctx?.owner) return json(res, 401, { error: 'owner session required' });
+    return json(res, (await revokeApiKey(revokeMatch[1])) ? 200 : 404, { ok: true });
   }
 
   if (p === '/api/bridge/mariadb/sources' && req.method === 'POST') {

@@ -7,6 +7,7 @@ import { testAllSources, testSource, listSourceIds, getSource } from './mariadb-
 import { pushSource, pushAll, stageCounts } from './mariadb-bridge.mjs';
 import { shardUsage, putBatch, drainAll, ingestAndDrain, pickShard } from './mariadb-shard.mjs';
 import { handleBotRoutes } from './bridge-bot.mjs';
+import { verifyApiKey } from './api-keys.mjs';
 import { startBot } from './mariadb-bot.mjs';
 import { DB_STORES } from './shard-format.mjs';
 import { isShardConfigured, loadShardData } from './pool-db.mjs';
@@ -17,6 +18,15 @@ const PROXY_PREFIXES = (process.env.BRIDGE_PROXY_PREFIXES || '/rig-platform,/ass
 
 function json(res, code, obj) { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); return true; }
 function plain(res, code, text) { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(text); return true; }
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (c) => { data += c; if (data.length > 10 * 1024 * 1024) { req.destroy(); reject(new Error('body too large')); } });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
 
 function matchPrefix(pathname) {
   for (const p of PROXY_PREFIXES) {
@@ -118,6 +128,10 @@ async function proxyToErp(req, res, url, link) {
 }
 
 export async function handleBridge(req, res, url, ctx) {
+  const _apiKeyRaw = req.headers['x-api-key'];
+  if (_apiKeyRaw && !ctx.apiKey) {
+    try { const info = await verifyApiKey(String(_apiKeyRaw)); if (info) ctx.apiKey = info; } catch {}
+  }
   if (await handleBotRoutes(req, res, url, ctx)) return true;
   const p = url.pathname;
 
@@ -243,7 +257,7 @@ export async function handleBridge(req, res, url, ctx) {
   }
 
   if (p === '/api/bridge/sync' && req.method === 'POST') {
-    if (!ctx?.owner && !ctx?.session) return json(res, 401, { error: 'unauthorized' });
+    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
     const link = await getErpLink(TENANT);
     if (!link?.site_url) return json(res, 400, { error: 'erp_link not configured' });
     const result = await syncErp(TENANT, link);
@@ -259,11 +273,12 @@ export async function handleBridge(req, res, url, ctx) {
   return false;
 }
 
-export function attachUpgradeProxy(server) {
+export function attachUpgradeProxy(server, verify = () => false) {
   server.on('upgrade', async (req, socket, head) => {
     try {
       const url = new URL(req.url, 'http://localhost');
       if (!url.pathname.startsWith('/socket.io/')) { socket.destroy(); return; }
+      try { if (!await verify(req)) { socket.destroy(); return; } } catch { socket.destroy(); return; }
       const link = await getErpLink(TENANT);
       if (!link?.site_url) { socket.destroy(); return; }
       const target = new URL(link.site_url);
