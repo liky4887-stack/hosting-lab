@@ -5,6 +5,9 @@ import net from 'node:net';
 import { getErpLink, syncErp, countSynced, daysLeft, trialState, SYNC_DOCTYPES } from './erp.mjs';
 import { testAllSources, testSource, listSourceIds, getSource } from './mariadb-sources.mjs';
 import { pushSource, pushAll, stageCounts } from './mariadb-bridge.mjs';
+import { shardUsage, putBatch, drainAll, ingestAndDrain, pickShard } from './mariadb-shard.mjs';
+import { handleBotRoutes } from './bridge-bot.mjs';
+import { startBot } from './mariadb-bot.mjs';
 import { DB_STORES } from './shard-format.mjs';
 import { isShardConfigured, loadShardData } from './pool-db.mjs';
 
@@ -115,6 +118,7 @@ async function proxyToErp(req, res, url, link) {
 }
 
 export async function handleBridge(req, res, url, ctx) {
+  if (await handleBotRoutes(req, res, url, ctx)) return true;
   const p = url.pathname;
 
   if (p === '/api/bridge/mariadb' && req.method === 'GET') {
@@ -164,6 +168,39 @@ export async function handleBridge(req, res, url, ctx) {
     const link = await getErpLink(TENANT);
     const synced = await countSynced(TENANT).catch(() => ({}));
     return json(res, 200, safeLink(link, synced));
+  }
+
+  if (p === '/api/bridge/mariadb/usage' && req.method === 'GET') {
+    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    return json(res, 200, { usage: await shardUsage(), threshold_mb: Number(process.env.MARIADB_SHARD_THRESHOLD_MB || 40) });
+  }
+
+  if (p === '/api/bridge/mariadb/ingest' && req.method === 'POST') {
+    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    let body = {};
+    try { body = JSON.parse(await readBody(req) || '{}'); } catch { return json(res, 400, { error: 'bad json' }); }
+    const collection = String(body.collection || '').trim();
+    if (!/^[a-zA-Z0-9_]{1,120}$/.test(collection)) return json(res, 400, { error: 'bad collection' });
+    const docs = Array.isArray(body.docs) ? body.docs : [];
+    if (!docs.length) return json(res, 400, { error: 'docs required' });
+    const drain = body.drain !== false && url.searchParams.get('drain') !== '0';
+    const r = await ingestAndDrain(collection, docs, { drain });
+    return json(res, 200, r);
+  }
+
+  if (p === '/api/bridge/mariadb/drain' && req.method === 'POST') {
+    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    const onlyOver = url.searchParams.get('threshold') === '1';
+    const r = await drainAll({ onlyOverThreshold: onlyOver });
+    return json(res, 200, r);
+  }
+
+  if (p === '/api/bridge/mariadb/route' && req.method === 'GET') {
+    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    const collection = url.searchParams.get('collection') || '';
+    const id = url.searchParams.get('id') || '';
+    if (!collection || !id) return json(res, 400, { error: 'collection+id required' });
+    return json(res, 200, { collection, id, shard: pickShard(collection, id) });
   }
 
   if (p === '/api/bridge/mariadb/stage' && req.method === 'GET') {
@@ -253,3 +290,5 @@ export function attachUpgradeProxy(server) {
     } catch { socket.destroy(); }
   });
 }
+
+if (process.env.BRIDGE_BOT_DISABLE !== '1') { try { startBot(); } catch (e) { console.error('bot start error:', (e && e.stack) || e); } }
