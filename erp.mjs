@@ -8,16 +8,7 @@ export const SYNC_DOCTYPES = [
   { doctype: 'User',     collection: 'erp_user',     fields: ['name','full_name','email','enabled'] },
   { doctype: 'Customer', collection: 'erp_customer', fields: ['name','customer_name','customer_group','territory'] },
   { doctype: 'Supplier', collection: 'erp_supplier', fields: ['name','supplier_name','supplier_group'] },
-  { doctype: 'Item',     collection: 'erp_item',     fields: ['name','item_code','item_name','item_group','stock_uom'] },
-  { doctype: 'Rig', collection: 'rig_rig', fields: ['name','rig_name','current_status','rig_type','location','is_pilot_rig','modified'] },
-  { doctype: 'Daily Report', collection: 'rig_daily_report', fields: ['name','rig','report_date','tour','docstatus','fingerprint','total_daywork','modified'] },
-  { doctype: 'Copilot Proposal', collection: 'rig_copilot_proposal', fields: ['name','requester','status','ai_drafted','modified'] },
-  { doctype: 'Controlled Document', collection: 'rig_controlled_document', fields: ['name','title','doc_kind','revision','rig','modified'] },
-  { doctype: 'Spare Part', collection: 'rig_spare_part', fields: ['name','part_code','part_name','rig','on_hand','reorder_level','modified'] },
-  { doctype: 'Maintenance Rule', collection: 'rig_maintenance_rule', fields: ['name','rig','equipment','interval_hours','last_service_date','modified'] },
-  { doctype: 'Crew Member', collection: 'rig_crew_member', fields: ['name','person_name','position','rig','status','modified'] },
-  { doctype: 'Repair Log', collection: 'rig_repair_log', fields: ['name','rig','equipment','repair_date','downtime_hours','repair_cost','part_code','modified'] }
-
+  { doctype: 'Item',     collection: 'erp_item',     fields: ['name','item_code','item_name','item_group','stock_uom'] }
 ];
 
 export function daysLeft(trialEndDate) {
@@ -79,24 +70,38 @@ export async function saveErpLink(cid, link) {
   return doc;
 }
 
-export async function syncErp(cid, link) {
-  const result = { at: new Date().toISOString(), doctypes: {} };
+export async function syncErp(cid, link, opts = {}) {
+  const result = { at: new Date().toISOString(), doctypes: {}, total: 0 };
   for (const dt of SYNC_DOCTYPES) {
+    let count = 0;
+    let error = null;
     try {
-      const fields = JSON.stringify(dt.fields);
-      const res = await erpRequest(link, `/api/resource/${dt.doctype}?limit_page_length=500&fields=${encodeURIComponent(fields)}`);
-      const rows = (res && res.data) || [];
-      for (const row of rows) {
-        const doc = { id: row.name, ...row, syncedAt: new Date().toISOString() };
-        const store = routeStore(dt.collection, doc.id);
-        const n = Number(store.split('-')[1]);
-        if (!isShardConfigured(n, cid)) continue;
-        await insertShardRecord(n, cid, 1, dt.collection, doc);
+      let start = 0;
+      for (;;) {
+        const fields = JSON.stringify(dt.fields);
+        const res = await erpRequest(link, `/api/resource/${encodeURIComponent(dt.doctype)}?limit_page_length=500&limit_start=${start}&fields=${encodeURIComponent(fields)}`);
+        const rows = (res && res.data) || [];
+        for (const row of rows) {
+          const doc = { id: row.name, ...row, syncedAt: new Date().toISOString() };
+          if (opts.useMariaDb) {
+            const { unifiedPut } = await import('./mariadb-bot.mjs');
+            await unifiedPut(dt.collection, doc, { tenant: cid, mirrorToSupabase: true });
+          } else {
+            const store = routeStore(dt.collection, doc.id);
+            const n = Number(store.split('-')[1]);
+            if (isShardConfigured(n, cid)) await insertShardRecord(n, cid, 1, dt.collection, doc);
+          }
+          count++;
+        }
+        if (rows.length < 500) break;
+        start += 500;
+        if (start > 5000) break;
       }
-      result.doctypes[dt.doctype] = { count: rows.length, ok: true };
     } catch (e) {
-      result.doctypes[dt.doctype] = { count: 0, ok: false, error: String(e.message || e).slice(0, 160) };
+      error = String(e.message || e).slice(0, 200);
     }
+    result.doctypes[dt.doctype] = error ? { count, ok: false, error } : { count, ok: true };
+    result.total += count;
   }
   return result;
 }

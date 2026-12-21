@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import { listSourceIds } from './mariadb-sources.mjs';
 
 const VNODES = Number(process.env.MARIADB_SHARD_VNODES || 256);
-
 let ring = null;
 let ringKey = '';
 
@@ -23,10 +22,20 @@ export function rebuildRing() {
   return ring;
 }
 
-export function pickShard(collection, id) {
+export function pickShard(tenantOrCollection, collectionOrId, maybeId) {
+  let tenant, collection, id;
+  if (maybeId === undefined) {
+    tenant = process.env.BRIDGE_TENANT || 'fiaid';
+    collection = tenantOrCollection;
+    id = collectionOrId;
+  } else {
+    tenant = tenantOrCollection;
+    collection = collectionOrId;
+    id = maybeId;
+  }
   const r = rebuildRing();
   if (!r.length) throw new Error('no mariadb sources configured');
-  const h = crypto.createHash('sha1').update(String(collection) + ':' + String(id)).digest('hex');
+  const h = crypto.createHash('sha1').update(String(tenant) + ':' + String(collection) + ':' + String(id)).digest('hex');
   let lo = 0, hi = r.length - 1;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;

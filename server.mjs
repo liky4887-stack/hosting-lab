@@ -373,9 +373,21 @@ const server = http.createServer(async (req, res) => {
       const link = await getErpLink(cid);
       if (!link) return redirect(res, '/companies/' + encodeURIComponent(cid) + '/erp?err=' + encodeURIComponent('اربط الحساب أولاً'));
       try {
-        const result = await syncErp(cid, link);
-        const total = Object.values(result.doctypes).reduce((n, d) => n + (d.count || 0), 0);
-        return redirect(res, '/companies/' + encodeURIComponent(cid) + '/erp?notice=' + encodeURIComponent('تمت المزامنة (' + total + ' سجل محفوظ في Supabase).'));
+        const reg = await readRegistry();
+        const useMariaDb = reg.companies[cid]?.storage === 'mariadb';
+        const result = await syncErp(cid, link, { useMariaDb });
+        let total = Object.values(result.doctypes).reduce((n, d) => n + (d.count || 0), 0);
+        let rigTotal = 0, rigErrors = 0;
+        try {
+          const { syncRigPlatform } = await import('./rig-platform.mjs');
+          const rig = await syncRigPlatform(cid, link, { useMariaDb });
+          rigTotal = rig.total || 0;
+          rigErrors = rig.errors || 0;
+          total += rigTotal;
+        } catch {}
+        const where = useMariaDb ? 'MariaDB + Supabase' : 'Supabase';
+        const extra = rigErrors ? ' — بعض DocTypes من rig_platform غير متاحة (تأكد من تثبيت التطبيق على موقع ERPNext).' : '';
+        return redirect(res, '/companies/' + encodeURIComponent(cid) + '/erp?notice=' + encodeURIComponent('تمت المزامنة (' + total + ' سجل محفوظ في ' + where + ').' + extra));
       } catch (e) {
         return redirect(res, '/companies/' + encodeURIComponent(cid) + '/erp?err=' + encodeURIComponent(e.message || 'فشل'));
       }
@@ -389,8 +401,10 @@ const server = http.createServer(async (req, res) => {
         const g = await gatherCompany(c.id);
         if (!g) return { id: c.id, name: c.name, connectedCount: 0, totalCount: 7, pills: [] };
         const connectedCount = g.shards.filter((s) => s.ok).length + (g.redis.ok ? 1 : 0) + (g.shell.ok ? 1 : 0);
+        const storage = c.storage === 'mariadb' ? 'mariadb' : 'supabase';
         const pills = g.shards.map((s) => ({ label: s.store, ok: s.ok })).concat([{ label: 'Redis', ok: g.redis.ok }, { label: 'Site', ok: g.shell.ok }]);
-        return { id: c.id, name: c.name || c.id, connectedCount, totalCount: g.shards.length + 2, pills };
+        if (storage === 'mariadb') pills.push({ label: 'MariaDB', ok: true });
+        return { id: c.id, name: c.name || c.id, connectedCount, totalCount: g.shards.length + 2 + (storage === 'mariadb' ? 1 : 0), pills, storage };
       }));
       const labG = await gatherCompany('__diag__').catch(() => null);
       let labConnected = 0, labTotal = 7;
@@ -419,7 +433,8 @@ const server = http.createServer(async (req, res) => {
       if (!name) return html(res, 400, page({ title: 'لوحة التحكم', user: session, body: dashboardPage({ companies: [], labSummary: null, error: 'اسم الشركة مطلوب' }) }));
       const reg = await readRegistry();
       if (reg.companies[id]) return html(res, 409, page({ title: 'لوحة التحكم', user: session, body: dashboardPage({ companies: [], labSummary: null, error: 'المعرّف مستخدم' }) }));
-      reg.companies[id] = { id, name, siteTitle, createdAt: new Date().toISOString(), provisionedAt: null };
+      const storage = f.storage === 'mariadb' ? 'mariadb' : 'supabase';
+      reg.companies[id] = { id, name, siteTitle, storage, createdAt: new Date().toISOString(), provisionedAt: null };
       await writeRegistry(reg);
       ensureCompanyPool(id);
       await reloadPools(); await resetStatePool();
@@ -444,6 +459,7 @@ const server = http.createServer(async (req, res) => {
       const f = parseForm(await readBody(req));
       const reg = await readRegistry(); const c = reg.companies[cid]; if (!c) return plain(res, 404, 'الشركة غير موجودة');
       c.name = String(f.name || c.name).trim(); c.siteTitle = String(f.siteTitle || '').trim();
+      if (f.storage === 'mariadb' || f.storage === 'supabase') c.storage = f.storage;
       await writeRegistry(reg);
       return redirect(res, '/companies/' + encodeURIComponent(cid) + '?notice=' + encodeURIComponent('تم حفظ بيانات الشركة.'));
     }

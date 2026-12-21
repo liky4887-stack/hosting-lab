@@ -3,7 +3,7 @@ import pg from 'pg';
 import { DB_STORES, routeStore } from './shard-format.mjs';
 import { insertShardRecord, isShardConfigured, loadShardData, readPoolsConfig, buildPgConfig, poolNameForTenant } from './pool-db.mjs';
 import { withSource, listSourceIds, loadSources } from './mariadb-sources.mjs';
-import { ensureStageTable } from './mariadb-bridge.mjs';
+import { ensureStageTable, stageKey } from './mariadb-bridge.mjs';
 import { shardUsage, drainAll } from './mariadb-shard.mjs';
 import { pickShard, ringInfo } from './mariadb-ring.mjs';
 
@@ -17,60 +17,69 @@ let lastTick = null;
 
 export { pickShard, ringInfo };
 
-export async function unifiedPut(collection, doc, { mirrorToSupabase = true } = {}) {
+export async function unifiedPut(collection, doc, { tenant = TENANT, mirrorToSupabase = true } = {}) {
   const id = doc && (doc.id || doc.name);
   if (!id) throw new Error('doc.id or doc.name required');
   const idStr = String(id);
-  const shard = pickShard(collection, idStr);
+  const shard = pickShard(tenant, collection, idStr);
   await ensureStageTable(shard);
   const payload = JSON.stringify({ ...doc, id: idStr });
   await withSource(shard, async (conn) => {
     await conn.query(
       'INSERT INTO stage_docs (collection, id, doc) VALUES (?,?,?) ON DUPLICATE KEY UPDATE doc=VALUES(doc), updated_at=CURRENT_TIMESTAMP',
-      [collection, idStr, payload]
+      [stageKey(tenant, collection), idStr, payload]
     );
   });
   let mirrored = false;
   if (mirrorToSupabase) {
     const store = routeStore(collection, idStr);
     const n = Number(store.split('-')[1]);
-    if (isShardConfigured(n, TENANT)) {
-      await insertShardRecord(n, TENANT, GENERATION, collection, { ...doc, id: idStr });
+    if (isShardConfigured(n, tenant)) {
+      await insertShardRecord(n, tenant, GENERATION, collection, { ...doc, id: idStr });
       mirrored = true;
     }
   }
-  return { id: idStr, collection, shard, mirrored };
+  return { id: idStr, collection, tenant, shard, mirrored };
 }
 
-export async function unifiedGet(collection, id) {
+export async function unifiedGet(collection, id, { tenant = TENANT } = {}) {
   const idStr = String(id);
-  const shard = pickShard(collection, idStr);
-  try {
-    const r = await withSource(shard, async (conn) => {
-      const [rows] = await conn.query('SELECT doc FROM stage_docs WHERE collection=? AND id=?', [collection, idStr]);
-      return rows[0] || null;
-    });
-    if (r) return { id: idStr, collection, source: 'shard:' + shard, doc: JSON.parse(r.doc) };
-  } catch {}
+  const keys = tenant === TENANT ? [stageKey(tenant, collection), collection] : [stageKey(tenant, collection)];
+  for (const shard of listSourceIds()) {
+    try {
+      const r = await withSource(shard, async (conn) => {
+        const [rows] = await conn.query(
+          `SELECT doc FROM stage_docs WHERE collection IN (${keys.map(() => '?').join(',')}) AND id=?`,
+          [...keys, idStr]
+        );
+        return rows[0] || null;
+      });
+      if (r) return { id: idStr, collection, tenant, source: 'shard:' + shard, doc: JSON.parse(r.doc) };
+    } catch {}
+  }
   for (const store of DB_STORES) {
     const n = Number(store.split('-')[1]);
-    if (!isShardConfigured(n, TENANT)) continue;
+    if (!isShardConfigured(n, tenant)) continue;
     try {
-      const data = await loadShardData(n, TENANT, GENERATION);
+      const data = await loadShardData(n, tenant, GENERATION);
       const docs = data?.collections?.[collection] || [];
       const found = docs.find((d) => d && (d.id === idStr || d.name === idStr));
-      if (found) return { id: idStr, collection, source: 'supabase:' + store, doc: found };
+      if (found) return { id: idStr, collection, tenant, source: 'supabase:' + store, doc: found };
     } catch {}
   }
   return null;
 }
 
-export async function unifiedList(collection, { limit = 200, offset = 0 } = {}) {
+export async function unifiedList(collection, { tenant = TENANT, limit = 200, offset = 0 } = {}) {
   const byId = new Map();
+  const keys = tenant === TENANT ? [stageKey(tenant, collection), collection] : [stageKey(tenant, collection)];
   for (const shard of listSourceIds()) {
     try {
       const rows = await withSource(shard, async (conn) => {
-        const [r] = await conn.query('SELECT id, doc, updated_at FROM stage_docs WHERE collection=?', [collection]);
+        const [r] = await conn.query(
+          `SELECT id, doc, updated_at FROM stage_docs WHERE collection IN (${keys.map(() => '?').join(',')})`,
+          keys
+        );
         return r;
       });
       for (const row of rows) {
@@ -81,9 +90,9 @@ export async function unifiedList(collection, { limit = 200, offset = 0 } = {}) 
   }
   for (const store of DB_STORES) {
     const n = Number(store.split('-')[1]);
-    if (!isShardConfigured(n, TENANT)) continue;
+    if (!isShardConfigured(n, tenant)) continue;
     try {
-      const data = await loadShardData(n, TENANT, GENERATION);
+      const data = await loadShardData(n, tenant, GENERATION);
       const docs = data?.collections?.[collection] || [];
       for (const d of docs) {
         if (!d || !d.id) continue;
@@ -99,40 +108,44 @@ export async function unifiedList(collection, { limit = 200, offset = 0 } = {}) 
   }
   const rows = Array.from(byId.values());
   rows.sort((a, b) => String(b.updatedAt || b.modified || '').localeCompare(String(a.updatedAt || a.modified || '')));
-  return { collection, total: rows.length, limit, offset, rows: rows.slice(offset, offset + limit) };
+  return { collection, tenant, total: rows.length, limit, offset, rows: rows.slice(offset, offset + limit) };
 }
 
-export async function unifiedDelete(collection, id) {
+export async function unifiedDelete(collection, id, { tenant = TENANT } = {}) {
   const idStr = String(id);
-  const shard = pickShard(collection, idStr);
+  const shard = pickShard(tenant, collection, idStr);
   let deletedShard = 0, deletedSupabase = 0;
+  const keys = tenant === TENANT ? [stageKey(tenant, collection), collection] : [stageKey(tenant, collection)];
   try {
     deletedShard = await withSource(shard, async (conn) => {
-      const [res] = await conn.query('DELETE FROM stage_docs WHERE collection=? AND id=?', [collection, idStr]);
+      const [res] = await conn.query(
+        `DELETE FROM stage_docs WHERE collection IN (${keys.map(() => '?').join(',')}) AND id=?`,
+        [...keys, idStr]
+      );
       return res.affectedRows || 0;
     });
   } catch {}
   const cfg = readPoolsConfig();
-  const poolName = poolNameForTenant(TENANT);
+  const poolName = poolNameForTenant(tenant);
   const poolCfg = cfg?.pools?.[poolName];
   if (poolCfg) {
     for (const store of DB_STORES) {
       const n = Number(store.split('-')[1]);
-      if (!isShardConfigured(n, TENANT)) continue;
+      if (!isShardConfigured(n, tenant)) continue;
       const s = poolCfg.stores?.[String(n)];
       if (!s) continue;
       const pool = new pg.Pool(buildPgConfig(s, 1));
       try {
         const r = await pool.query(
           `DELETE FROM store_${n}.records WHERE tenant=$1 AND collection=$2 AND id=$3`,
-          [TENANT, collection, idStr]
+          [tenant, collection, idStr]
         );
         deletedSupabase += r.rowCount || 0;
       } catch {}
       finally { await pool.end().catch(() => {}); }
     }
   }
-  return { id: idStr, collection, shard, deletedShard, deletedSupabase };
+  return { id: idStr, collection, tenant, shard, deletedShard, deletedSupabase };
 }
 
 export async function unifiedStats() {
@@ -153,7 +166,7 @@ export async function botTick() {
   try {
     loadSources({ reload: true });
     out.sources = listSourceIds();
-    const r = await drainAll({ onlyOverThreshold: false });
+    const r = await drainAll({ tenant: null, onlyOverThreshold: false });
     out.drained = r.results;
     lastTick = out;
     return out;
@@ -164,9 +177,7 @@ export async function botTick() {
 
 export function startBot() {
   if (botTimer) return { already: true, interval_ms: INTERVAL_MS };
-  botTimer = setInterval(() => {
-    botTick().catch((e) => console.error('[bot] tick error:', (e && e.stack) || e));
-  }, INTERVAL_MS);
+  botTimer = setInterval(() => { botTick().catch((e) => console.error('[bot] tick error:', (e && e.stack) || e)); }, INTERVAL_MS);
   botTimer.unref?.();
   console.log(`[bot] started interval=${INTERVAL_MS}ms sources=${listSourceIds().join(',')}`);
   return { started: true, interval_ms: INTERVAL_MS };
@@ -180,13 +191,7 @@ export function stopBot() {
 }
 
 export function botStatus() {
-  return {
-    running: Boolean(botTimer),
-    interval_ms: INTERVAL_MS,
-    sources: listSourceIds(),
-    ring: ringInfo(),
-    lastTick,
-  };
+  return { running: Boolean(botTimer), interval_ms: INTERVAL_MS, sources: listSourceIds(), ring: ringInfo(), lastTick };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -195,9 +200,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   else if (cmd === 'tick') console.log(JSON.stringify(await botTick(), null, 2));
   else if (cmd === 'ring') console.log(JSON.stringify(ringInfo(), null, 2));
   else if (cmd === 'stats') console.log(JSON.stringify(await unifiedStats(), null, 2));
-  else if (cmd === 'start') {
-    startBot();
-    console.log('bot started; Ctrl+C to stop');
-    setInterval(() => {}, 1 << 30);
-  } else console.log('usage: node mariadb-bot.mjs [status|tick|ring|stats|start]');
+  else if (cmd === 'start') { startBot(); console.log('bot started; Ctrl+C to stop'); setInterval(() => {}, 1 << 30); }
+  else console.log('usage: node mariadb-bot.mjs [status|tick|ring|stats|start]');
 }

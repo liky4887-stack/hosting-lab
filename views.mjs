@@ -172,6 +172,12 @@ export function dashboardPage({ companies, labSummary, notice, error }) {
         <div style="flex:1;min-width:150px"><label>المعرّف (لاتيني)</label><input name="id" placeholder="acme" pattern="[a-z][a-z0-9-]{1,30}" required></div>
         <div style="flex:2;min-width:190px"><label>اسم الشركة</label><input name="name" placeholder="شركة أكمي" required></div>
         <div style="flex:2;min-width:190px"><label>عنوان الموقع</label><input name="siteTitle" placeholder="موقع أكمي"></div>
+        <div style="flex:2;min-width:230px"><label>نوع التخزين</label>
+          <select name="storage">
+            <option value="supabase" selected>افتراضي — 5 مخازن Supabase + Redis + الموقع</option>
+            <option value="mariadb">MariaDB Sharding (fb01..fb04) + Supabase</option>
+          </select>
+        </div>
         <div><button class="btn lime" type="submit">إنشاء شركة</button></div>
       </div>
       <div class="note" style="margin-top:8px">تُنشأ الشركة فارغة تماماً (0 اتصالات) — لن تتصل بأي قاعدة حتى تضيف العناوين داخل مساحة الشركة.</div>
