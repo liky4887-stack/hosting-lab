@@ -18,6 +18,7 @@ import { startSupportKeepalive } from './support-store.mjs';
 import { page, loginPage, dashboardPage, companyPage, erpPage } from './views.mjs';
 import { getErpLink, saveErpLink, syncErp, daysLeft, trialState, countSynced } from './erp.mjs';
 import { handleBridge, attachUpgradeProxy } from './bridge.mjs';
+import { startSyncBot } from './sync-bot.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.SERVER_PORT || process.env.PORT) || 7300;
@@ -557,6 +558,7 @@ const server = http.createServer(async (req, res) => {
 
 attachUpgradeProxy(server, (req) => { try { const s = currentSession(req); return Boolean(s && s.role === 'owner'); } catch { return false; } });
 try { startSupportKeepalive(); } catch {}
+if (process.env.SYNC_BOT_DISABLE !== '1') { try { startSyncBot(); } catch (e) { console.error('syncbot start error:', e.message); } }
 const bindHost = PUBLIC_MODE ? '0.0.0.0' : '127.0.0.1';
 server.listen(PORT, bindHost, () => {
   console.log(PUBLIC_MODE ? `hosting-lab listening on ${PUBLIC_ORIGIN}/` : `hosting-lab listening on http://127.0.0.1:${PORT}/`);

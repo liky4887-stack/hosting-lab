@@ -14,6 +14,7 @@ function scopeHas(ctx, req) {
 import { ringInfo, unifiedPut, unifiedGet, unifiedList, unifiedDelete, unifiedStats, botStatus, botTick, startBot, stopBot } from './mariadb-bot.mjs';
 import { stateEnabled, stateLoad, stateSave } from './state-store.mjs';
 import { getErpLink } from './erp.mjs';
+import { buildCompanyCsv, pushCompanyCsvToGitHub } from './company-export.mjs';
 import { syncRigPlatform, rigStatus } from './rig-platform.mjs';
 
 function json(res, code, obj) { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); return true; }
@@ -163,5 +164,47 @@ export async function handleBotRoutes(req, res, url, ctx) {
     const ids = addSources(sources);
     return json(res, 200, { ok: true, sources: ids });
   }
+  const exportMatch = p.match(/^\/api\/bridge\/company\/([a-z0-9-]{1,40})\/export\.csv$/);
+  if (exportMatch && req.method === 'GET') {
+        const cid = exportMatch[1];
+    const _scopes = ctx?.apiKey?.scopes || [];
+        if (ctx?.apiKey && ctx.apiKey.cid !== cid) return json(res, 403, { error: "cid mismatch" });
+    const _okRead = Boolean(ctx?.owner) || (ctx?.apiKey && ctx.apiKey.cid === cid && _scopes.includes("read"));
+    if (!_okRead) return json(res, 401, { error: "unauthorized" });
+    try {
+      const csv = await buildCompanyCsv(cid);
+      res.writeHead(200, {
+        'content-type': 'text/csv; charset=utf-8',
+        'content-disposition': 'attachment; filename="' + cid + '-export.csv"',
+        'cache-control': 'private, no-store',
+      });
+      res.end(csv);
+      return true;
+    } catch (e) {
+      return json(res, 500, { error: String(e.message || e).slice(0, 200) });
+    }
+  }
+
+  const githubExportMatch = p.match(/^\/api\/bridge\/company\/([a-z0-9-]{1,40})\/export\/github$/);
+  if (githubExportMatch && req.method === 'POST') {
+        const cid = githubExportMatch[1];
+    const _scopes = ctx?.apiKey?.scopes || [];
+        if (ctx?.apiKey && ctx.apiKey.cid !== cid) return json(res, 403, { error: "cid mismatch" });
+    const _okWrite = Boolean(ctx?.owner) || (ctx?.apiKey && ctx.apiKey.cid === cid && _scopes.includes("write"));
+    if (!_okWrite) return json(res, 401, { error: "unauthorized" });
+    try {
+      const csv = await buildCompanyCsv(cid);
+      const result = await pushCompanyCsvToGitHub(cid, csv);
+      return json(res, 200, {
+        ok: true,
+        cid,
+        path: 'exports/' + cid + '/latest.csv',
+        commit: result?.commit?.sha || null,
+      });
+    } catch (e) {
+      return json(res, 500, { error: String(e.message || e).slice(0, 200) });
+    }
+  }
+
   return false;
 }

@@ -13,7 +13,8 @@ export const RIG_DOCTYPES = [
   { doctype: 'Crew Certificate', collection: 'rig_crew_certificate' },
   { doctype: 'Crew Member', collection: 'rig_crew_member' },
   { doctype: 'Daily Report', collection: 'rig_daily_report' },
-  // child tables removed: Daily Report Activity, Daily Report Crew (fetched via parent Daily Report)  { doctype: 'HSE Incident', collection: 'rig_hse_incident' },
+  // child tables removed: Daily Report Activity, Daily Report Crew (fetched via parent Daily Report)  
+  { doctype: 'HSE Incident', collection: 'rig_hse_incident' },
   { doctype: 'IADC Code', collection: 'rig_iadc_code' },
   { doctype: 'Maintenance Rule', collection: 'rig_maintenance_rule' },
   { doctype: 'Rate Tier', collection: 'rig_rate_tier' },
