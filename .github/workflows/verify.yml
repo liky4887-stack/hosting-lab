@@ -57,7 +57,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - run: node --test test-rig-private-coverage.mjs
+      - run: node --test test-rig-private-coverage.mjs test-scoped-rig-panels.mjs
   erp-replacement-preflight:
     runs-on: ubuntu-latest
     timeout-minutes: 5
