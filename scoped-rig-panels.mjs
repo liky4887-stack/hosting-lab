@@ -31,7 +31,7 @@ const json = (body,status=200) => Response.json(body,{status,headers:{'Cache-Con
 const notFound = () => json({error:'not_found'},404);
 const scalar = value => (typeof value==='string'||typeof value==='boolean'||(typeof value==='number'&&Number.isFinite(value)))&&String(value).length<=1500;
 
-export function createScopedRigPanelHandler({tenant, verifyActor, getApprovedSlot, readExactAsActor, listSlots}) {
+export function createScopedRigPanelHandler({tenant, verifyActor, getApprovedSlot, readExactAsActor, listSlots, appSessionExpiry=false}) {
  if (!/^[a-z][a-z0-9-]{1,39}$/.test(tenant||'')||![verifyActor,getApprovedSlot,readExactAsActor].every(f=>typeof f==='function'))
   throw new Error('Scoped Rig panels are not configured.');
  return async request => {
@@ -47,6 +47,10 @@ export function createScopedRigPanelHandler({tenant, verifyActor, getApprovedSlo
     if(typeof listSlots!=='function')return notFound();
     const slots=await listSlots({tenant,actor});
     if(!Array.isArray(slots)||slots.length>12||new Set(slots).size!==slots.length||slots.some(v=>!Number.isSafeInteger(v)||v<1||v>12))return notFound();
+    if(appSessionExpiry){
+     if(!Number.isSafeInteger(actor.expiresAt))return json({error:'sign_in_required'},401);
+     return json({slots,expiresAt:Math.floor(actor.expiresAt/1000)});
+    }
     return json({slots});
    }
    const slot=Number(match[1]), map=await getApprovedSlot({tenant,slot,actor});

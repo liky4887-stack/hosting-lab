@@ -57,7 +57,7 @@ export function createRigAppCodeAuth({tenant,indexKey,takeSourceAttempt,takeMemb
       !Number.isSafeInteger(s.expiresAt)||s.expiresAt<=at||s.expiresAt>at+life)return null;
    const points=await readApprovedPoints({tenant,identity:s.identity});
    if(!Array.isArray(points))return null;
-   return Object.freeze({tenant,identity:s.identity,points:Object.freeze([...points])});
+   return Object.freeze({tenant,identity:s.identity,points:Object.freeze([...points]),expiresAt:s.expiresAt});
   }catch{return null;}
  };
  const logout=async opaqueSession=>{

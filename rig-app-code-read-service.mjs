@@ -12,7 +12,7 @@ export function createRigAppCodeReadService({tenant,manifest,registry,erpOrigin,
  const {indexKey,takeSourceAttempt,takeMemberAttempt,readCodeByIndex,createSession,readActiveSession,revokeSession}=registry;
  const auth=createRigAppCodeAuth({tenant,indexKey,takeSourceAttempt,takeMemberAttempt,readCodeByIndex,readApprovedPoints:approved,createSession,readActiveSession,revokeSession,now});
  const readExactAsActor=createRigFrappeServiceReader({tenant,origin:erpOrigin,readCredential,request});
- const read=createScopedRigPanelHandler({tenant,...members,verifyActor:auth.verifyActor,readExactAsActor});
+ const read=createScopedRigPanelHandler({tenant,...members,verifyActor:auth.verifyActor,readExactAsActor,appSessionExpiry:true});
  // Keep these server-only. A transport must never return the session in browser JSON;
  // the edge sets an HttpOnly cookie and strips all private metadata.
  return Object.freeze({login:auth.login,logout:auth.logout,read});

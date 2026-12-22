@@ -29,7 +29,7 @@ test('one app code selects exactly one enrolled member, and the connector only g
  assert.equal((await service.read(request(null,'/1/media/wide'))).status,401);
  const a=await attempt(codes.alpha),b=await attempt(codes.bravo);
  for(const [v,id,n] of [[a,'alpha',1],[b,'bravo',2]]){
-  assert.equal(v.status,'verified');assert.deepEqual(await (await service.read(request(v.opaqueSession,''))).json(),{slots:[n]});
+  assert.equal(v.status,'verified');assert.deepEqual(await (await service.read(request(v.opaqueSession,''))).json(),{slots:[n],expiresAt:901});
   assert.equal((await service.read(request(v.opaqueSession,`/${3-n}/media/wide`))).status,404);
   assert.equal((await service.read(request(v.opaqueSession,`/${3-n}/panels/p01`))).status,404);
   assert.equal((await (await service.read(request(v.opaqueSession,`/${n}/media/wide`))).json()).asset.key,`rig-private/${id}/wide.webp`);
