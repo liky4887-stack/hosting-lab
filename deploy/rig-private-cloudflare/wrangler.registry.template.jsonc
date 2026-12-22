@@ -1,0 +1,12 @@
+{
+  // Authentication state only. Render with the verified account and service name.
+  "name": "rig-private-auth-registry",
+  "main": "registry-worker.mjs",
+  "compatibility_date": "2026-12-22",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "RIG_AUTH_SQLITE", "class_name": "RigAuthSqliteObject" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RigAuthSqliteObject"] }]
+}

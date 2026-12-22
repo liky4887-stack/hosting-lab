@@ -1,0 +1,27 @@
+// Template only. Validate account, bindings and private routes before deployment.
+{
+  "name": "rig-private-receiver",
+  "main": "receiver.mjs",
+  "compatibility_date": "2026-12-22",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "fetch_redirect_error"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false
+  },
+  "services": [
+    {
+      "binding": "RIG_EMPLOYEE_RUNTIME",
+      "service": "rig-private-auth-registry",
+      "entrypoint": "RigAuthRuntime"
+    },
+    {
+      "binding": "RIG_NATIVE_EXACT_CONNECTOR",
+      "service": "rig-private-native-connector",
+      "entrypoint": "RigNativeIdentityConnector"
+    }
+  ]
+}

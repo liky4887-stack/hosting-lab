@@ -1,0 +1,3 @@
+// Merge these keys into the existing front Worker; do not replace its settings.
+// Keep RIG_APP_CODE_GATE off until the private path passes deployment checks.
+{"services":[{"binding":"RIG_SCOPED_PANELS","service":"rig-private-receiver","entrypoint":"RigPrivateStaffReceiver"}],"vars":{"RIG_APP_CODE_GATE":"0"}}

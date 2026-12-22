@@ -1,7 +1,7 @@
 name: Hosting Lab checks
 on:
   push:
-    branches: ['main', 'feat/tenant-operations', 'feat/provider-status-monitor', 'feat/recovery-worker']
+    branches: ['main', 'feat/tenant-operations', 'feat/provider-status-monitor', 'feat/recovery-worker', 'feat/rig-private-bridge-release']
   pull_request:
     branches: ['main']
 permissions:

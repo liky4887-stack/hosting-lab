@@ -1,0 +1,27 @@
+name: Private Rig bridge
+on:
+  push:
+    branches: [feat/rig-private-bridge-release, main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.24.0'
+      - run: npm install --prefix "$RUNNER_TEMP/rig-deps" --no-save --no-fund --no-audit miniflare@5.20261217.1 esbuild@0.28.2 @electric-sql/pglite@0.6.4
+      - run: |
+          ln -s "$RUNNER_TEMP/rig-deps" /tmp/rig-local-pglite
+          export RIG_LOCAL_MINIFLARE_ENTRY="$RUNNER_TEMP/rig-deps/node_modules/miniflare/dist/src/index.js"
+          export RIG_LOCAL_ESBUILD="$RUNNER_TEMP/rig-deps/node_modules/esbuild/bin/esbuild"
+          export RIG_LOCAL_PGLITE_ENTRY="/tmp/rig-local-pglite/node_modules/@electric-sql/pglite/dist/index.js"
+          export RIG_LOCAL_WORKER_ENTRY="$GITHUB_WORKSPACE/front-worker/rig-records.mjs"
+          node --test test-rig-*.mjs
