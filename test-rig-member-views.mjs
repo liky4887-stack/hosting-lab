@@ -23,7 +23,7 @@ test('two verified people get different windows, images and point scopes; pendin
  assert.deepEqual((await access.getApprovedSlot({actor:actor('person-a'),tenant,slot:1})).writePoints,[]);
 });
 test('rejects incomplete grids, configured pending records, leadership-write grants and unknown images',()=>{
- for(const bad of [f=>f.slots.pop(),f=>f.slots[2].rig='fake',f=>f.members[0].grants[0].writePoints=['p01'],f=>f.members[0].grants[0].artwork='unknown',f=>{f.members[1].grants[0].points=['p03'];f.members[1].grants[0].writePoints=['p03'];}]){
+ for(const bad of [f=>f.slots.pop(),f=>f.slots[2].rig='fake',f=>f.members[0].grants[0].writePoints=['p01'],f=>f.members[0].grants[0].artwork='unknown',f=>{f.members[1].grants[0].points=['p03'];f.members[1].grants[0].writePoints=['p03'];f.slots[1].points.push('p03');},f=>f.members[1].grants[0].points.push('p01','p12')]){
   const f=sample();bad(f);assert.throws(()=>createRigMemberViewResolver(f),/Invalid private/);
  }
 });

@@ -15,12 +15,12 @@ const retire=()=>{throw new Error('Invalid private Rig member views configuratio
 // No production config, company data, or assets belong in the repository.
 export function createRigMemberViewResolver({tenant,slots,members,artwork}={}){
  if(!/^[a-z][a-z0-9-]{1,39}$/.test(tenant??'')||!Array.isArray(slots)||slots.length!==12||!Array.isArray(members)||!plain(artwork))retire();
- const statuses=new Map();const configured=[];
+ const statuses=new Map(), linkedPoints=new Map();const configured=[];
  for(const s of slots){
   if(!plain(s)||!slot(s.slot)||statuses.has(s.slot)||!['pending_real','linked'].includes(s.status))retire();
   if(s.status==='linked'){
    if(!keys(s,['slot','status','rig','points','records']))retire();
-   const {status,...data}=s;configured.push(data);
+   const {status,...data}=s;configured.push(data);linkedPoints.set(s.slot,s.points);
   }else if(!keys(s,['slot','status']))retire();
   statuses.set(s.slot,s.status);
  }
@@ -43,6 +43,7 @@ export function createRigMemberViewResolver({tenant,slots,members,artwork}={}){
   for(const g of member.grants){
    if(!keys(g,['slot','points','writePoints','artwork'])||!slot(g.slot)||grants.has(g.slot)||!points(g.points)||!points(g.writePoints)||
     !g.writePoints.every(p=>g.points.includes(p)&&sharedBenchCandidates.has(p))||(member.viewOnly&&g.writePoints.length)||
+    (statuses.get(g.slot)==='linked'&&!g.points.every(p=>linkedPoints.get(g.slot).includes(p)))||
     (g.artwork!==null&&!media.has(g.artwork))||(statuses.get(g.slot)==='pending_real'&&(g.points.length||g.artwork!==null)))retire();
    grants.set(g.slot,Object.freeze({...g,points:Object.freeze([...g.points]),writePoints:Object.freeze([...g.writePoints])}));
   }
@@ -50,6 +51,10 @@ export function createRigMemberViewResolver({tenant,slots,members,artwork}={}){
  }
  const grantMap=actor=>actor?.tenant===tenant&&name(actor.identity)&&Array.isArray(actor.points)?memberByName.get(actor.identity):null;
  return Object.freeze({
+  readApprovedPoints:({tenant:requested,identity}={})=>{
+   const granted=requested===tenant&&memberByName.get(identity);
+   return granted?[...new Set([...granted.values()].flatMap(g=>g.points))].sort():[];
+  },
   listSlots:({actor,tenant:requested})=>requested===tenant?[...(grantMap(actor)?.keys()??[])].sort((a,b)=>a-b):[],
   getApprovedSlot:async ({actor,tenant:requested,slot:selected})=>{
    const grant=requested===tenant&&grantMap(actor)?.get(selected);if(!grant)return null;
