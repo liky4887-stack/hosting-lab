@@ -3,7 +3,7 @@
 import {createHmac} from 'node:crypto';
 const shape=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 function requiredTenancy(tenant,requested){if(requested!==tenant)throw new Error('Wrong tenant.');}
-export function createRigPostgresAppRegistry({tenant,pool,indexKey}={}){
+export function createRigPostgresAppRegistry({tenant,pool,indexKey,initialEnrollmentOnly=false}={}){
  if(typeof tenant!=='string'||!/^[a-z][a-z0-9-]{1,39}$/.test(tenant)||typeof pool?.query!=='function'||!Buffer.isBuffer(indexKey)||indexKey.length!==32)throw new Error('Private app registry not configured.');
  const key=Buffer.from(indexKey);
  const eligible=(role,value)=>typeof value==='string'&&value.length>0&&value.length<=(role==='source'?160:140);
@@ -33,8 +33,11 @@ export function createRigPostgresAppRegistry({tenant,pool,indexKey}={}){
   },
   createSession:async ({tenant:bound,identity,sessionKey,revision,expiresAt})=>{
    requiredTenancy(tenant,bound);if(!shape(sessionKey)||!Number.isSafeInteger(expiresAt))return false;
+   // The initial-only pilot deliberately gives runtime no member-code write privileges.
+   // If revision management is added, keep the existing locking path behind a DB function.
+   const memberLock=initialEnrollmentOnly===true?'':' FOR UPDATE';
    const result=await pool.query(`WITH member AS (
-      SELECT identity,revision FROM rig_access.member_codes WHERE tenant=$1 AND identity=$2 AND revision=$3 AND active=true FOR UPDATE
+      SELECT identity,revision FROM rig_access.member_codes WHERE tenant=$1 AND identity=$2 AND revision=$3 AND active=true${memberLock}
     ), written AS (
       INSERT INTO rig_access.sessions(tenant,identity,revision,session_key,expires_at)
       SELECT $1,identity,revision,$4,$5 FROM member WHERE $5 > floor(extract(epoch FROM clock_timestamp())*1000)::bigint
