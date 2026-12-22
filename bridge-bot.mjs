@@ -1,4 +1,3 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { addSources, healthSnapshot, listSourceIds } from './mariadb-sources.mjs';
 import { createApiKey, listApiKeys, revokeApiKey } from './api-keys.mjs';
@@ -12,7 +11,7 @@ function scopeHas(ctx, req) {
   return sc.includes('read') || sc.includes('write');
 }
 import { ringInfo, unifiedPut, unifiedGet, unifiedList, unifiedDelete, unifiedStats, botStatus, botTick, startBot, stopBot } from './mariadb-bot.mjs';
-import { stateEnabled, stateLoad, stateSave } from './state-store.mjs';
+import { changeCompany } from './company-registry.mjs';
 import { getErpLink } from './erp.mjs';
 import { buildCompanyCsv, pushCompanyCsvToGitHub } from './company-export.mjs';
 import { syncRigPlatform, rigStatus } from './rig-platform.mjs';
@@ -28,20 +27,6 @@ function readBody(req) {
   });
 }
 const DEFAULT_TENANT = () => process.env.BRIDGE_TENANT || 'fiaid';
-
-async function readRegistrySafe() {
-  const strict = statelessRuntime();
-  if (strict) return strict.registry;
-  if (stateEnabled()) { const d = await stateLoad('registry'); return d && d.companies ? d : { companies: {} }; }
-  try { const dir = process.env.LAB_DATA_DIR || path.join(process.cwd(), 'data'); const j = JSON.parse(await fs.readFile(path.join(dir, 'registry.json'), 'utf8')); return j && j.companies ? j : { companies: {} }; } catch { return { companies: {} }; }
-}
-async function writeRegistrySafe(reg) {
-  if (statelessRuntime()) throw new Error('Stateless registry is read-only.');
-  if (stateEnabled()) { await stateSave('registry', reg); return; }
-  const dir = process.env.LAB_DATA_DIR || path.join(process.cwd(), 'data');
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, 'registry.json'), JSON.stringify(reg, null, 2));
-}
 
 export async function handleBotRoutes(req, res, url, ctx) {
   const p = url.pathname;
@@ -102,11 +87,11 @@ export async function handleBotRoutes(req, res, url, ctx) {
     const cid = String(body.cid || '').trim().toLowerCase();
     const storage = body.storage === 'mariadb' ? 'mariadb' : 'supabase';
     if (!/^[a-z][a-z0-9-]{1,30}$/.test(cid)) return json(res, 400, { error: 'bad cid' });
-    const reg = await readRegistrySafe();
-    const existing = reg.companies[cid] || { id: cid, name: cid, siteTitle: '', createdAt: new Date().toISOString(), provisionedAt: null };
-    reg.companies[cid] = { ...existing, storage };
-    await writeRegistrySafe(reg);
-    return json(res, 200, { ok: true, company: reg.companies[cid] });
+    const dir = process.env.LAB_DATA_DIR || path.join(process.cwd(), 'data');
+    const company = await changeCompany(dir, cid, (existing) => ({
+      ...(existing || { id: cid, name: cid, siteTitle: '', createdAt: new Date().toISOString(), provisionedAt: null }), storage,
+    }));
+    return json(res, 200, { ok: true, company });
   }
 
   if (p === '/api/bridge/rig/sync' && req.method === 'POST') {

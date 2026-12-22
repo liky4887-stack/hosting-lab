@@ -45,6 +45,25 @@ export async function stateSave(id, data) {
     ON CONFLICT (id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()`, [id, JSON.stringify(data)]);
 }
 
+// Serialize a document's read/modify/write across compatibility workers using the existing row.
+export async function stateChange(id, initial, mutate) {
+  await ensure();
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`INSERT INTO lab_state.docs (id,data) VALUES ($1,$2::jsonb) ON CONFLICT (id) DO NOTHING`, [id, JSON.stringify(initial)]);
+    const { rows } = await client.query('SELECT data FROM lab_state.docs WHERE id=$1 FOR UPDATE', [id]);
+    const doc = rows[0].data;
+    const result = await mutate(doc);
+    if (result.changed) await client.query('UPDATE lab_state.docs SET data=$2::jsonb, updated_at=now() WHERE id=$1', [id, JSON.stringify(doc)]);
+    await client.query('COMMIT');
+    return result.value;
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch {}
+    throw error;
+  } finally { client.release(); }
+}
+
 export async function resetStatePool() {
   if (pool) { try { await pool.end(); } catch {} pool = null; }
   ensured = false;

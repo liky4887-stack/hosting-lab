@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { createClient } from 'redis';
 import './env.mjs';
@@ -6,7 +7,7 @@ import { parseJsonSafe } from './safe-json.mjs';
 import { statelessMode, statelessRuntime } from './stateless-runtime.mjs';
 
 const POOLS_FILE = process.env.LAB_POOLS_FILE || 'pools.json';
-let cache = null, mtime = 0;
+const snapshots = new WeakMap();
 
 if (!statelessMode() && !fs.existsSync(POOLS_FILE)) {
   if (process.env.LAB_POOLS_BOOTSTRAP_B64) {
@@ -34,36 +35,45 @@ if (!statelessMode() && !fs.existsSync(POOLS_FILE)) {
 
 function defaultPools() { return { pools: {}, tenant_pools: {} }; }
 
-export function readPoolsConfig() {
-  if (statelessMode()) return statelessRuntime().pools;
-  if (!fs.existsSync(POOLS_FILE)) return defaultPools();
-  const st = fs.statSync(POOLS_FILE);
-  if (!cache || st.mtimeMs !== mtime) {
+function diskPoolSnapshot(strict = false) {
+  let raw;
+  try { raw = fs.readFileSync(POOLS_FILE, 'utf8'); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  let cfg = defaultPools();
+  if (raw !== undefined) {
     try {
-      cache = JSON.parse(fs.readFileSync(POOLS_FILE, 'utf8'));
-      if (!cache.pools) cache.pools = {};
-      if (!cache.tenant_pools) cache.tenant_pools = {};
-    } catch (e) {
-      console.error('Failed to read pools.json:', e.message);
+      cfg = JSON.parse(raw);
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error('Invalid pool configuration.');
+      if (!strict) { cfg.pools ??= {}; cfg.tenant_pools ??= {}; }
+      if (![cfg.pools, cfg.tenant_pools].every(value => value && typeof value === 'object' && !Array.isArray(value))) throw new Error('Invalid pool configuration.');
+    } catch (error) {
+      if (strict) throw error;
+      console.error('Failed to read pools.json:', error.message);
       return defaultPools();
     }
-    mtime = st.mtimeMs;
   }
-  return cache;
+  snapshots.set(cfg, raw);
+  return cfg;
+}
+export function readPoolsConfig() {
+  return statelessMode() ? statelessRuntime().pools : diskPoolSnapshot();
 }
 function loadPools() { return readPoolsConfig(); }
 
 export function writePoolsConfig(cfg) {
   if (statelessMode()) throw new Error('Stateless pool configuration is read-only.');
+  const latest = diskPoolSnapshot(true);
+  if (!snapshots.has(cfg) || snapshots.get(cfg) !== snapshots.get(latest)) throw new Error('Pool configuration changed; reload it before retrying.');
   const json = JSON.stringify(cfg, null, 2);
-  const tmp = POOLS_FILE + '.tmp';
-  fs.writeFileSync(tmp, json, { mode: 0o600 });
-  if (fs.existsSync(POOLS_FILE)) {
-    try { fs.copyFileSync(POOLS_FILE, POOLS_FILE + '.bak'); } catch {}
-  }
-  fs.renameSync(tmp, POOLS_FILE);
-  cache = cfg;
-  mtime = fs.statSync(POOLS_FILE).mtimeMs;
+  const tmp = `${POOLS_FILE}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, json, { mode: 0o600, flag: 'wx' });
+    if (snapshots.get(latest) !== undefined) {
+      try { fs.copyFileSync(POOLS_FILE, POOLS_FILE + '.bak'); } catch {}
+    }
+    fs.renameSync(tmp, POOLS_FILE);
+  } finally { try { fs.unlinkSync(tmp); } catch {} }
+  snapshots.set(cfg, json);
 }
 
 const pgPools = new Map();
@@ -83,7 +93,6 @@ export async function reloadPools() {
   const oldRedis = Array.from(redisClients.values());
   pgPools.clear();
   redisClients.clear();
-  cache = null; mtime = 0;
   const drain = async () => {
     for (const p of oldPg) { try { await p.end(); } catch {} }
     for (const c of oldRedis) { try { await c.quit(); } catch { try { await c.disconnect(); } catch {} } }
@@ -110,6 +119,36 @@ export function ensureCompanyPool(cid) {
   cfg.tenant_pools[cid] = poolName;
   writePoolsConfig(cfg);
   return poolName;
+}
+
+// Compatibility control-plane registration only. Never overwrite a pre-existing
+// binding or adopt a pool used by another company.
+export function stageRegistrationPool(cid) {
+  if (statelessMode()) throw new Error('Stateless pool configuration is read-only.');
+  const cfg = diskPoolSnapshot(true);
+  const name = Object.hasOwn(cfg.tenant_pools, cid) ? cfg.tenant_pools[cid] : `company-${cid}`;
+  if (typeof name !== 'string' || !name || name === 'lab' || Object.entries(cfg.tenant_pools).some(([id, pool]) => id !== cid && pool === name)) {
+    throw new Error('Company pool binding is not isolated.');
+  }
+  if (Object.hasOwn(cfg.tenant_pools, cid)) {
+    if (!Object.hasOwn(cfg.pools, name) || !cfg.pools[name]) throw new Error('Company pool binding has no pool.');
+    return () => {};
+  }
+  if (Object.hasOwn(cfg.pools, name)) throw new Error('Unassigned company pool already exists.');
+  const emptyPool = { shards: 5, stores: {}, redis_url: null, site_url: null };
+  cfg.pools[name] = emptyPool;
+  cfg.tenant_pools[cid] = name;
+  writePoolsConfig(cfg);
+  return () => {
+    const latest = diskPoolSnapshot(true);
+    if (latest.tenant_pools[cid] !== name || JSON.stringify(latest.pools[name]) !== JSON.stringify(emptyPool) ||
+      Object.entries(latest.tenant_pools).some(([id, pool]) => id !== cid && pool === name)) {
+      throw new Error('Staged binding changed; preserving it for reconciliation.');
+    }
+    delete latest.tenant_pools[cid];
+    delete latest.pools[name];
+    writePoolsConfig(latest);
+  };
 }
 
 export function poolForTenant(cid) {

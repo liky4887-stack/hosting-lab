@@ -267,12 +267,15 @@ test('server fails closed on incomplete env-http config and exposes redacted own
     { role: 'tenant', tenant: 'north', sha256: sha(tenantKey) },
   ]), { mode: 0o600 });
 
-  // Incomplete adapter config exits non-zero before listening.
+  // Bound this check so a runtime that ignores the old adapter mode fails clearly instead of hanging CI.
+  const badPort = await freePort();
   const badBoot = spawnSync(process.execPath, ['server.mjs'], {
     cwd: ROOT,
-    env: { ...process.env, LAB_ACCESS_FILE: accessFile, LAB_DATA_DIR: tmp, LAB_DB_ADAPTER: 'env-http', LAB_DISABLE_PROVIDER_POLL: '1' },
-    encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: tmp, NODE_ENV: 'test', SERVER_PORT: String(badPort), PORT: String(badPort), LAB_ACCESS_FILE: accessFile, LAB_DATA_DIR: tmp, LAB_POOLS_FILE:path.join(tmp,'pools.json'), LAB_DB_ADAPTER: 'env-http', LAB_DISABLE_PROVIDER_POLL: '1', SYNC_BOT_DISABLE:'1', BRIDGE_BOT_DISABLE:'1' },
+    encoding: 'utf8', timeout: 8000, killSignal:'SIGKILL',
   });
+  assert.ifError(badBoot.error);
+  assert.equal(badBoot.signal, null);
   assert.notEqual(badBoot.status, 0);
   assert.match(badBoot.stderr, /LAB_STORE_1_URL/);
 

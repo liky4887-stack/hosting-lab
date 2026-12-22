@@ -55,3 +55,40 @@ test('real MariaDB stage to PostgreSQL shard: copy verified row, preserve change
  assert.equal(await removeExactStagedPayload(stage,stageKey(north),'Exact-Key','{"fixture":false}'),false);
  assert.equal(await removeExactStagedPayload(stage,stageKey(north),'Exact-Key','{"fixture":true}'),true);
 });
+
+test('compatibility company registry uses an existing Postgres row transaction and preserves staged bindings', {timeout:30000}, async t => {
+ const { readFile }=await import('node:fs/promises');
+ const {spawn}=await import('node:child_process');
+ const {once}=await import('node:events');
+ const {fileURLToPath}=await import('node:url');
+ const home=await mkdtemp(join(tmpdir(),'hosting-registry-ci-'));
+ t.after(()=>rm(home,{recursive:true,force:true}));
+ const pools=join(home,'pools.json');
+ await writeFile(pools,JSON.stringify({pools:{lab:{stores:{1:{...pgSettings,db:pgSettings.database,ssl:false}}}},tenant_pools:{}}));
+ const db=new pg.Client(pgSettings);await db.connect();t.after(()=>db.end());
+ await db.query('CREATE SCHEMA IF NOT EXISTS lab_state; CREATE TABLE IF NOT EXISTS lab_state.docs (id text PRIMARY KEY,data jsonb NOT NULL,updated_at timestamptz NOT NULL DEFAULT now());');
+ assert.equal((await db.query("SELECT id FROM lab_state.docs WHERE id='registry'")).rowCount,0);
+ await db.query("ALTER TABLE lab_state.docs ADD CONSTRAINT reject_synthetic_company CHECK (id <> 'registry' OR NOT ((data->'companies') ? 'db-reject'))");
+ const registryModule=new URL('./company-registry.mjs',import.meta.url).href;
+ const stateModule=new URL('./state-store.mjs',import.meta.url).href;
+ const child=spawn(process.execPath,['--input-type=module','-e',`
+  import assert from 'node:assert/strict';
+  import {changeCompany,readCompanyRegistry} from ${JSON.stringify(registryModule)};
+  import {stateChange,resetStatePool} from ${JSON.stringify(stateModule)};
+  const home=process.env.HOME;
+  try {
+   await Promise.all(Array.from({length:6},(_,i)=>stateChange('fixture-row',{writes:[]},async doc=>{
+    await new Promise(resolve=>setTimeout(resolve,10));doc.writes.push(i);return {changed:true,value:i};
+   })));
+   await stateChange('fixture-row',{writes:[]},doc=>{assert.deepEqual(doc.writes.sort(),[0,1,2,3,4,5]);return {changed:false};});
+   await Promise.all(['db-company-one','db-company-two'].map(id=>changeCompany(home,id,()=>({id,name:id}))));
+   await assert.rejects(changeCompany(home,'db-reject',()=>({id:'db-reject',name:'Rejected fixture'})));
+   assert.deepEqual(Object.keys((await readCompanyRegistry(home)).companies).sort(),['db-company-one','db-company-two']);
+  } finally {await resetStatePool();}
+ `],{cwd:fileURLToPath(new URL('.',import.meta.url)),env:{PATH:process.env.PATH,HOME:home,LAB_STATE_IN_DB:'1',LAB_POOLS_FILE:pools},stdio:['ignore','pipe','pipe']});
+ let output='';for(const stream of [child.stdout,child.stderr])stream.on('data',data=>output+=data);
+ t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill();});
+ const [code]=await once(child,'exit');assert.equal(code,0,output);
+ const actual=JSON.parse(await readFile(pools,'utf8'));
+ assert.deepEqual(actual.tenant_pools,{'db-company-one':'company-db-company-one','db-company-two':'company-db-company-two'});
+});

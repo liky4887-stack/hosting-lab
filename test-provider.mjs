@@ -2,7 +2,7 @@
 // All network is faked: a local fixture server stands in for
 // status.botkeep.cloud, and module tests inject their own fetch. The real
 // endpoint is exercised manually, never in CI.
-import { after, before, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -155,6 +155,7 @@ const req = (route, user, options = {}) => fetch(base + route, {
   headers: { accept: 'application/json', ...(user ? { authorization: `Bearer ${keys[user]}` } : {}), ...options.headers },
 });
 
+describe('legacy provider HTTP contract', () => {
 before(async () => {
   statusServer = http.createServer((rq, rs) => {
     statusHits++;
@@ -321,4 +322,6 @@ test('provider status snapshot survives a lab restart with its age', async () =>
   assert.equal(state.provider.state, 'degraded'); // restored snapshot, still within its max age
   assert.equal(state.provider.lastFetchOk, null); // no fetch yet in this process
   assert.equal(state.provider.components.length, 9);
+});
+
 });

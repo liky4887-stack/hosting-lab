@@ -13,7 +13,8 @@ import {
   poolNameForTenant, ensureCompanyPool, readPoolsConfig, writePoolsConfig,
   reloadPools, testStoreConfig, testRedisUrl, storeUsage, buildPgConfig
 } from './pool-db.mjs';
-import { stateEnabled, stateLoad, stateSave, resetStatePool } from './state-store.mjs';
+import { stateEnabled, resetStatePool } from './state-store.mjs';
+import { readCompanyRegistry, changeCompany } from './company-registry.mjs';
 import { startSupportKeepalive } from './support-store.mjs';
 import { page, loginPage, dashboardPage, companyPage, erpPage } from './views.mjs';
 import { getErpLink, saveErpLink, syncErp, daysLeft, trialState, countSynced } from './erp.mjs';
@@ -89,18 +90,7 @@ const plain = (res, status, text, hdr = {}) => { res.writeHead(status, { 'conten
 const redirect = (res, location) => { res.writeHead(303, { location, 'cache-control': 'private, no-store' }); res.end(); };
 
 // ---------- state ----------
-async function readRegistry() {
-  if (strictRuntime) return strictRuntime.registry;
-  if (stateEnabled()) { const d = await stateLoad('registry'); if (d && d.companies) return d; return { companies: {} }; }
-  try { const j = JSON.parse(await fsp.readFile(path.join(DATA_DIR, 'registry.json'), 'utf8')); return j && j.companies ? j : { companies: {} }; }
-  catch { return { companies: {} }; }
-}
-async function writeRegistry(reg) {
-  if (strictRuntime) throw new Error('Stateless registry is read-only.');
-  if (stateEnabled()) { await stateSave('registry', reg); return; }
-  await fsp.mkdir(DATA_DIR, { recursive: true });
-  await fsp.writeFile(path.join(DATA_DIR, 'registry.json'), JSON.stringify(reg, null, 2));
-}
+const readRegistry = () => readCompanyRegistry(DATA_DIR);
 
 // ---------- company pool gather ----------
 async function gatherCompany(cid) {
@@ -479,13 +469,10 @@ const server = http.createServer(async (req, res) => {
       const siteTitle = String(f.siteTitle || '').trim();
       if (!/^[a-z][a-z0-9-]{1,30}$/.test(id)) return html(res, 400, page({ title: 'لوحة التحكم', user: session, body: dashboardPage({ companies: [], labSummary: null, error: 'المعرّف غير صالح' }) }));
       if (!name) return html(res, 400, page({ title: 'لوحة التحكم', user: session, body: dashboardPage({ companies: [], labSummary: null, error: 'اسم الشركة مطلوب' }) }));
-      const reg = await readRegistry();
-      if (reg.companies[id]) return html(res, 409, page({ title: 'لوحة التحكم', user: session, body: dashboardPage({ companies: [], labSummary: null, error: 'المعرّف مستخدم' }) }));
       const storage = f.storage === 'mariadb' ? 'mariadb' : 'supabase';
-      reg.companies[id] = { id, name, siteTitle, storage, createdAt: new Date().toISOString(), provisionedAt: null };
-      await writeRegistry(reg);
-      ensureCompanyPool(id);
-      await reloadPools(); await resetStatePool();
+      const created = await changeCompany(DATA_DIR, id, (existing) => existing ? null :
+        { id, name, siteTitle, storage, createdAt: new Date().toISOString(), provisionedAt: null });
+      if (!created) return html(res, 409, page({ title: 'لوحة التحكم', user: session, body: dashboardPage({ companies: [], labSummary: null, error: 'المعرّف مستخدم' }) }));
       return redirect(res, '/companies/' + encodeURIComponent(id));
     }
 
@@ -505,10 +492,11 @@ const server = http.createServer(async (req, res) => {
       const cid = editMatch[1];
       if (!owner && session.tenant !== cid) return plain(res, 404, 'غير موجود');
       const f = parseForm(await readBody(req));
-      const reg = await readRegistry(); const c = reg.companies[cid]; if (!c) return plain(res, 404, 'الشركة غير موجودة');
-      c.name = String(f.name || c.name).trim(); c.siteTitle = String(f.siteTitle || '').trim();
-      if (f.storage === 'mariadb' || f.storage === 'supabase') c.storage = f.storage;
-      await writeRegistry(reg);
+      const edited = await changeCompany(DATA_DIR, cid, (existing) => existing ? {
+        ...existing, name: String(f.name || existing.name).trim(), siteTitle: String(f.siteTitle || '').trim(),
+        storage: f.storage === 'mariadb' || f.storage === 'supabase' ? f.storage : existing.storage,
+      } : null);
+      if (!edited) return plain(res, 404, 'الشركة غير موجودة');
       return redirect(res, '/companies/' + encodeURIComponent(cid) + '?notice=' + encodeURIComponent('تم حفظ بيانات الشركة.'));
     }
 

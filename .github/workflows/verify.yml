@@ -1,7 +1,7 @@
 name: Hosting Lab checks
 on:
   push:
-    branches: ['main', 'feat/tenant-operations', 'feat/provider-status-monitor', 'feat/recovery-worker', 'feat/fiaid-stateless-runtime', 'feat/fiaid-combined-candidate', 'feat/fiaid-scoped-panel-commands']
+    branches: ['main', 'feat/tenant-operations', 'feat/provider-status-monitor', 'feat/recovery-worker', 'feat/fiaid-stateless-runtime', 'feat/fiaid-combined-candidate', 'feat/fiaid-scoped-panel-commands', 'fix/fiaid-registration-consistency']
   pull_request:
     branches: ['main']
 permissions:
@@ -17,13 +17,19 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - id: install
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node test.mjs
-      - run: node --test test-operations.mjs
-      - run: node --test test-provider.mjs
-      - run: node --test test-recovery.mjs
-      - run: node --test test-adapters.mjs
-      - run: node ui/test-ui.mjs
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node --test test-operations.mjs
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node --test test-provider.mjs
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node --test test-recovery.mjs
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node --test test-adapters.mjs
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ui/test-ui.mjs
   current-runtime-contract:
     runs-on: ubuntu-latest
     timeout-minutes: 5
