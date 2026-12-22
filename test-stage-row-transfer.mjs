@@ -7,8 +7,10 @@ const staged = (id, doc = '{"example":true}') => ({ collection: 'test:fixture', 
 function fixture(rows) {
   const data = new Map(rows.map(row => [`${row.collection}:${row.id}`, row.doc]));
   const calls = [];
-  const conn = { async query(sql, [collection, id, payload]) {
-    assert.equal(sql, 'DELETE FROM stage_docs WHERE collection = ? AND id = ? AND BINARY doc = BINARY ?');
+  const conn = { async query(sql, [collection, id, exactCollection, exactId, payload]) {
+    assert.equal(sql, 'DELETE FROM stage_docs WHERE collection = ? AND id = ? AND BINARY collection = BINARY ? AND BINARY id = BINARY ? AND BINARY doc = BINARY ?');
+    assert.equal(exactCollection, collection);
+    assert.equal(exactId, id);
     calls.push({ collection, id });
     const key = `${collection}:${id}`;
     const match = data.get(key) === payload;

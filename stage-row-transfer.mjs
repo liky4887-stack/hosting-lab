@@ -12,8 +12,8 @@ export async function transferStageRow(row, { copy, removeIfUnchanged, purge, dr
 
 export async function removeExactStagedPayload(conn, collection, id, originalDoc) {
   const [result] = await conn.query(
-    'DELETE FROM stage_docs WHERE collection = ? AND id = ? AND BINARY doc = BINARY ?',
-    [collection, id, originalDoc],
+    'DELETE FROM stage_docs WHERE collection = ? AND id = ? AND BINARY collection = BINARY ? AND BINARY id = BINARY ? AND BINARY doc = BINARY ?',
+    [collection, id, collection, id, originalDoc],
   );
   return result.affectedRows === 1;
 }

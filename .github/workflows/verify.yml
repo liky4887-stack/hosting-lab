@@ -59,6 +59,38 @@ jobs:
         with:
           node-version: '22'
       - run: node --test test-stage-row-transfer.mjs test-rig-disposable-cleanup-evidence.mjs
+  stage-real-databases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    services:
+      stage-maria:
+        image: mirror.gcr.io/library/mariadb:11.8
+        env:
+          MARIADB_RANDOM_ROOT_PASSWORD: '1'
+          MARIADB_DATABASE: rig_ci_stage
+          MARIADB_USER: rig_ci_stage
+          MARIADB_PASSWORD: ci-fixture-stage
+        ports: ['33306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=5s --health-retries=10
+      shard-postgres:
+        image: mirror.gcr.io/library/postgres:16
+        env:
+          POSTGRES_USER: rig_ci_shard
+          POSTGRES_PASSWORD: ci-fixture-shard
+          POSTGRES_DB: rig_ci_shard
+        ports: ['35432:5432']
+        options: --health-cmd="pg_isready -U rig_ci_shard -d rig_ci_shard" --health-interval=5s --health-timeout=5s --health-retries=10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test test-stage-real-databases.mjs
+        env:
+          RIG_CI_DISPOSABLE_DB_FIXTURE: '1'
   private-erp-coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 5
