@@ -30,3 +30,24 @@ test('one private composition enforces approved roster, artwork and exact native
  f.deny('bravo');assert.equal((await f.read('bravo','/2/panels/p01')).status,404);
  f.retire('alpha');assert.equal((await f.read('alpha','/1/media/wide')).status,401);assert.equal((await f.read('alpha','')).status,401);
 });
+
+test('the code-enabled private service blocks its roster, detail, media and panel before the matching code',async()=>{
+ const {createPersonalCodeRigReadService}=await import('./rig-individual-read-service.mjs');
+ const {buildRigPersonalCodeVerifier}=await import('./rig-personal-code.mjs');
+ const session='p'.repeat(40),code='FixtureAlphaCode12345678',other='FixtureBravoCode12345678';
+ let stamp=null;let nativeReads=0;
+ const verifier=await buildRigPersonalCodeVerifier({tenant,identity:'alpha',code});
+ const service=createPersonalCodeRigReadService({tenant,erpOrigin,manifest:sample,now:()=>1000,
+  readSession:({opaqueSession})=>opaqueSession!==session?null:{tenant,erpOrigin,erpUser:'alpha',expiresAt:5000,individualAccessToken:'fixture-native-alpha'},
+  request:async url=>{
+   if(url.pathname.endsWith('.get_logged_user'))return Response.json({message:'alpha'});
+   nativeReads++;return Response.json({data:{name:'Fixture Rig 1',doctype:'Rig',rig_name:'Fixture display'}});
+  },codeRegistry:{takeAttempt:()=>true,readCodeVerifier:()=>verifier,commitVerification:r=>{stamp=r;return true;},readVerification:()=>stamp}});
+ const req=path=>new Request(`https://private.invalid/v1/slots${path}`,{headers:{Cookie:`__Host-rig_actor=${session}`}});
+ const paths=['','/1','/1/media/wide','/1/panels/p01'];
+ assert.deepEqual(await Promise.all(paths.map(p=>service.read(req(p)).then(r=>r.status))),[401,401,401,401]);
+ assert.equal((await service.checkCode({opaqueSession:session,code:other})).status,'not_authorized');assert.equal(nativeReads,0);
+ assert.equal((await service.checkCode({opaqueSession:session,code})).status,'verified');
+ assert.deepEqual(await Promise.all(paths.map(p=>service.read(req(p)).then(r=>r.status))),[200,200,200,200]); assert.equal(nativeReads,1);
+ assert.equal((await service.read(req('/2/media/wide'))).status,404);
+});
