@@ -16,6 +16,7 @@ import { stateEnabled, stateLoad, stateSave } from './state-store.mjs';
 import { getErpLink } from './erp.mjs';
 import { buildCompanyCsv, pushCompanyCsvToGitHub } from './company-export.mjs';
 import { syncRigPlatform, rigStatus } from './rig-platform.mjs';
+import { statelessRuntime } from './stateless-runtime.mjs';
 
 function json(res, code, obj) { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); return true; }
 function readBody(req) {
@@ -29,10 +30,13 @@ function readBody(req) {
 const DEFAULT_TENANT = () => process.env.BRIDGE_TENANT || 'fiaid';
 
 async function readRegistrySafe() {
+  const strict = statelessRuntime();
+  if (strict) return strict.registry;
   if (stateEnabled()) { const d = await stateLoad('registry'); return d && d.companies ? d : { companies: {} }; }
   try { const dir = process.env.LAB_DATA_DIR || path.join(process.cwd(), 'data'); const j = JSON.parse(await fs.readFile(path.join(dir, 'registry.json'), 'utf8')); return j && j.companies ? j : { companies: {} }; } catch { return { companies: {} }; }
 }
 async function writeRegistrySafe(reg) {
+  if (statelessRuntime()) throw new Error('Stateless registry is read-only.');
   if (stateEnabled()) { await stateSave('registry', reg); return; }
   const dir = process.env.LAB_DATA_DIR || path.join(process.cwd(), 'data');
   await fs.mkdir(dir, { recursive: true });
@@ -91,6 +95,7 @@ export async function handleBotRoutes(req, res, url, ctx) {
   }
 
   if (p === '/api/bridge/company/storage' && req.method === 'POST') {
+    if (statelessRuntime()) return json(res, 409, { error: 'deployment bindings are read-only' });
     if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
     let body = {};
     try { body = JSON.parse((await readBody(req)) || '{}'); } catch { return json(res, 400, { error: 'bad json' }); }

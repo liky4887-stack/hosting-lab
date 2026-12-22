@@ -4,6 +4,7 @@ import { routeStore } from './shard-format.mjs';
 import { insertShardRecord, isShardConfigured } from './pool-db.mjs';
 import { listSourceIds } from './mariadb-sources.mjs';
 import { unifiedPut, unifiedList } from './mariadb-bot.mjs';
+import { boundTenant } from './stateless-runtime.mjs';
 
 export const RIG_DOCTYPES = [
   { doctype: 'Automation Report', collection: 'rig_automation_report' },
@@ -40,6 +41,7 @@ async function putDoc(cid, collection, doc, useMariaDb) {
 }
 
 export async function syncRigPlatform(cid, link, { useMariaDb = true } = {}) {
+  boundTenant(cid);
   const result = { at: new Date().toISOString(), cid, useMariaDb: Boolean(useMariaDb && listSourceIds().length), appInstalled: null, doctypes: {}, total: 0, errors: 0 };
   try { await erpRequest(link, '/api/resource/Rig?limit_page_length=1&fields=%5B%22name%22%5D'); result.appInstalled = true; }
   catch (e) { result.appInstalled = false; result.appError = String(e.message || e).slice(0, 200); }
@@ -74,6 +76,7 @@ export async function syncRigPlatform(cid, link, { useMariaDb = true } = {}) {
 }
 
 export async function rigStatus(cid) {
+  boundTenant(cid);
   const out = { cid, sources: listSourceIds(), doctypes: {}, total: 0 };
   for (const dt of RIG_DOCTYPES) {
     const r = await unifiedList(dt.collection, { tenant: cid, limit: 1 });

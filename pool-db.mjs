@@ -3,11 +3,12 @@ import pg from 'pg';
 import { createClient } from 'redis';
 import './env.mjs';
 import { parseJsonSafe } from './safe-json.mjs';
+import { statelessMode, statelessRuntime } from './stateless-runtime.mjs';
 
 const POOLS_FILE = process.env.LAB_POOLS_FILE || 'pools.json';
 let cache = null, mtime = 0;
 
-if (!fs.existsSync(POOLS_FILE)) {
+if (!statelessMode() && !fs.existsSync(POOLS_FILE)) {
   if (process.env.LAB_POOLS_BOOTSTRAP_B64) {
     try {
       const decoded = Buffer.from(process.env.LAB_POOLS_BOOTSTRAP_B64.trim(), 'base64').toString('utf8');
@@ -34,6 +35,7 @@ if (!fs.existsSync(POOLS_FILE)) {
 function defaultPools() { return { pools: {}, tenant_pools: {} }; }
 
 export function readPoolsConfig() {
+  if (statelessMode()) return statelessRuntime().pools;
   if (!fs.existsSync(POOLS_FILE)) return defaultPools();
   const st = fs.statSync(POOLS_FILE);
   if (!cache || st.mtimeMs !== mtime) {
@@ -52,6 +54,7 @@ export function readPoolsConfig() {
 function loadPools() { return readPoolsConfig(); }
 
 export function writePoolsConfig(cfg) {
+  if (statelessMode()) throw new Error('Stateless pool configuration is read-only.');
   const json = JSON.stringify(cfg, null, 2);
   const tmp = POOLS_FILE + '.tmp';
   fs.writeFileSync(tmp, json, { mode: 0o600 });
@@ -91,11 +94,13 @@ export async function reloadPools() {
 
 export function poolNameForTenant(cid) {
   if (cid === '__state__' || cid === '__diag__') return 'lab';
+  if (statelessMode() && cid !== statelessRuntime().tenant) return null;
   const cfg = loadPools();
   return cfg.tenant_pools?.[cid] || null;
 }
 
 export function ensureCompanyPool(cid) {
+  if (statelessMode()) throw new Error('Stateless pool configuration is read-only.');
   if (!cid || cid === '__state__' || cid === '__diag__') return null;
   const cfg = loadPools();
   const poolName = 'company-' + cid;
@@ -115,7 +120,7 @@ export function poolForTenant(cid) {
 }
 
 export function siteUrlForTenant(cid) {
-  return poolForTenant(cid)?.site_url || process.env.WISP_SITE_URL || null;
+  return poolForTenant(cid)?.site_url || (!statelessMode() && process.env.WISP_SITE_URL) || null;
 }
 
 export function getStoreConfig(poolName, n) {
@@ -140,7 +145,7 @@ export function isShardConfigured(n, cid) {
 
 export function buildPgConfig(storeCfg, max = 5) {
   const sslPref = String(storeCfg.ssl ?? 'auto').toLowerCase();
-  const ssl = (sslPref === '1' || sslPref === 'true') ? { rejectUnauthorized: false } : false;
+  const ssl = statelessMode() ? { rejectUnauthorized: true } : (sslPref === '1' || sslPref === 'true') ? { rejectUnauthorized: false } : false;
   return {
     host: storeCfg.host,
     port: Number(storeCfg.port),
@@ -213,7 +218,7 @@ export async function shardStamp(n, cid, generation) {
 
 export async function getRedis(cid) {
   const pool = poolForTenant(cid);
-  const url = pool?.redis_url || process.env.REDIS_URL;
+  const url = pool?.redis_url || (!statelessMode() && process.env.REDIS_URL);
   if (!url) throw new Error('No REDIS_URL for tenant ' + cid);
   const key = poolNameForTenant(cid);
   if (!redisClients.has(key)) {

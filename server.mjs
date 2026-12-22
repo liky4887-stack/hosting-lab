@@ -19,6 +19,9 @@ import { page, loginPage, dashboardPage, companyPage, erpPage } from './views.mj
 import { getErpLink, saveErpLink, syncErp, daysLeft, trialState, countSynced } from './erp.mjs';
 import { handleBridge, attachUpgradeProxy } from './bridge.mjs';
 import { startSyncBot } from './sync-bot.mjs';
+import { statelessRuntime } from './stateless-runtime.mjs';
+
+const strictRuntime = statelessRuntime();
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.SERVER_PORT || process.env.PORT) || 7300;
@@ -40,6 +43,7 @@ const sha256hex = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 
 function loadAccess() {
+  if (strictRuntime) return strictRuntime.access;
   try {
     const arr = JSON.parse(fs.readFileSync(ACCESS_FILE, 'utf8'));
     if (!Array.isArray(arr)) return [];
@@ -86,11 +90,13 @@ const redirect = (res, location) => { res.writeHead(303, { location, 'cache-cont
 
 // ---------- state ----------
 async function readRegistry() {
+  if (strictRuntime) return strictRuntime.registry;
   if (stateEnabled()) { const d = await stateLoad('registry'); if (d && d.companies) return d; return { companies: {} }; }
   try { const j = JSON.parse(await fsp.readFile(path.join(DATA_DIR, 'registry.json'), 'utf8')); return j && j.companies ? j : { companies: {} }; }
   catch { return { companies: {} }; }
 }
 async function writeRegistry(reg) {
+  if (strictRuntime) throw new Error('Stateless registry is read-only.');
   if (stateEnabled()) { await stateSave('registry', reg); return; }
   await fsp.mkdir(DATA_DIR, { recursive: true });
   await fsp.writeFile(path.join(DATA_DIR, 'registry.json'), JSON.stringify(reg, null, 2));
@@ -268,6 +274,14 @@ const server = http.createServer(async (req, res) => {
     if (req.headers.host !== ALLOWED_HOST || !req.url || !req.url.startsWith('/') || req.url.startsWith('//')) return plain(res, 400, 'عنوان المختبر غير صالح');
     const url = new URL(req.url, 'http://' + ALLOWED_HOST);
 
+    if (strictRuntime) {
+      const routed = url.pathname.match(/^\/(?:companies|sites)\/([a-z0-9-]+)(?:\/|$)/);
+      if (routed && routed[1] !== strictRuntime.tenant) return plain(res, 404, 'not found');
+      if (req.method === 'POST' && (url.pathname === '/companies' || url.pathname === '/api/bridge/company/storage' || /^\/companies\/[^/]+\/(?:edit|store\/|redis\/|site\/|erp\/link)/.test(url.pathname))) {
+        return plain(res, 409, 'Deployment bindings are managed separately.');
+      }
+    }
+
     if (req.method === 'GET' && url.pathname === '/healthz') return json(res, 200, { ok: true });
     if (req.method === 'POST') { const origin = req.headers.origin; if (origin && origin !== PUBLIC_ORIGIN) return plain(res, 403, 'مصدر الطلب غير مصرح'); }
 
@@ -309,7 +323,8 @@ const server = http.createServer(async (req, res) => {
       const eventDoctype = payload.webhook_doctype || payload.doctype || '';
       const dataEvents = ['after_insert', 'on_update', 'on_submit', 'on_cancel', 'on_trash'];
       if (dataEvents.includes(eventType)) {
-        const cid2 = url.searchParams.get('cid') || 'fiaid';
+        const cid2 = url.searchParams.get('cid') || strictRuntime?.tenant || 'fiaid';
+        if (strictRuntime && cid2 !== strictRuntime.tenant) return plain(res, 404, 'not found');
         try {
           const { scheduleSync } = await import('./sync-bot.mjs');
           const result = scheduleSync(cid2, 3000);
@@ -322,7 +337,8 @@ const server = http.createServer(async (req, res) => {
       }
       const data = payload.data || {};
       const site = data.name || payload.name || payload.site || payload.site_name;
-      const cid = url.searchParams.get('cid') || 'fiaid';
+      const cid = url.searchParams.get('cid') || strictRuntime?.tenant || 'fiaid';
+      if (strictRuntime) return cid === strictRuntime.tenant ? json(res, 200, { ok: true }) : plain(res, 404, 'not found');
       try {
         const link = await getErpLink(cid);
         if (link) {
@@ -342,6 +358,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/bridge/')) {
       const _bSession = currentSession(req);
       const _bOwner = _bSession ? _bSession.role === 'owner' : false;
+      if (strictRuntime && !_bOwner) return plain(res, 401, 'owner session required');
       if (await handleBridge(req, res, url, { owner: _bOwner, session: _bSession })) return;
       return plain(res, 404, 'غير موجود');
     }
@@ -571,8 +588,8 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-attachUpgradeProxy(server, (req) => { try { const s = currentSession(req); return Boolean(s && s.role === 'owner'); } catch { return false; } });
-try { startSupportKeepalive(); } catch {}
+if (!strictRuntime) attachUpgradeProxy(server, (req) => { try { const s = currentSession(req); return Boolean(s && s.role === 'owner'); } catch { return false; } });
+if (!strictRuntime) { try { startSupportKeepalive(); } catch {} }
 if (process.env.SYNC_BOT_DISABLE !== '1') { try { startSyncBot(); } catch (e) { console.error('syncbot start error:', e.message); } }
 const bindHost = PUBLIC_MODE ? '0.0.0.0' : '127.0.0.1';
 server.listen(PORT, bindHost, () => {

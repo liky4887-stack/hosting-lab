@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { stateEnabled, stateLoad, stateSave } from './state-store.mjs';
+import { statelessMode } from './stateless-runtime.mjs';
 
 const COLLECTION = 'apikeys';
 const FILE_PATH = path.join(process.env.HOME || process.cwd(), '.hosting-lab-apikeys.json');
@@ -11,7 +12,7 @@ function hashKey(raw) { return crypto.createHash('sha256').update(raw).digest('h
 async function loadStore() {
   if (stateEnabled()) {
     try { const d = await stateLoad(COLLECTION); if (d && Array.isArray(d.keys)) return d; return { keys: [] }; }
-    catch {}
+    catch { if (statelessMode()) throw new Error('Remote API key metadata is unavailable.'); }
   }
   try {
     if (fs.existsSync(FILE_PATH)) {
@@ -25,7 +26,7 @@ async function loadStore() {
 async function saveStore(store) {
   if (stateEnabled()) {
     try { await stateSave(COLLECTION, store); return; }
-    catch (e) { console.error('apikeys state save failed:', e.message); }
+    catch (e) { if (statelessMode()) throw new Error('Remote API key metadata write failed.'); console.error('apikeys state save failed:', e.message); }
   }
   try { fs.writeFileSync(FILE_PATH, JSON.stringify(store, null, 2)); try { fs.chmodSync(FILE_PATH, 0o600); } catch {} }
   catch (e) { console.error('apikeys file save failed:', e.message); }

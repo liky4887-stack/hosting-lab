@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-if (process.env.LAB_TEST_FIXTURES !== '1' && process.env.NODE_ENV !== 'test') {
+if (process.env.LAB_STATELESS_MODE !== '1' && process.env.LAB_TEST_FIXTURES !== '1' && process.env.NODE_ENV !== 'test') {
   if (fs.existsSync('.env') && typeof process.loadEnvFile === 'function') {
     try { process.loadEnvFile('.env'); } catch {}
   }
@@ -11,7 +11,7 @@ if (process.env.LAB_TEST_FIXTURES !== '1' && process.env.NODE_ENV !== 'test') {
   const _crypto = await import('node:crypto');
   const _file = process.env.LAB_ACCESS_FILE;
   const _key = process.env.LAB_ACCESS_BOOTSTRAP_KEY;
-  if (_file && _key && !fs.existsSync(_file)) {
+  if (process.env.LAB_STATELESS_MODE !== '1' && _file && _key && !fs.existsSync(_file)) {
     try {
       const hash = _crypto.createHash('sha256').update(_key).digest('hex');
       const dir = _file.includes('/') ? _file.substring(0, _file.lastIndexOf('/')) : '.';

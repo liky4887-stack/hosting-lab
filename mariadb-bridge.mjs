@@ -2,6 +2,7 @@ import { pathToFileURL } from 'node:url';
 import { DB_STORES, routeStore } from './shard-format.mjs';
 import { insertShardRecord, isShardConfigured, loadShardData } from './pool-db.mjs';
 import { withSource, listSourceIds, getSource } from './mariadb-sources.mjs';
+import { boundTenant, statelessRuntime } from './stateless-runtime.mjs';
 
 const TENANT = process.env.BRIDGE_TENANT || 'fiaid';
 const GENERATION = 1;
@@ -62,6 +63,9 @@ export async function countSupabaseCollection(collection, tenant = TENANT) {
 }
 
 export async function pushSource(sourceId, { tenant = null, wipe = false, dryRun = false, batchSize = 200 } = {}) {
+  tenant ??= statelessRuntime()?.tenant ?? null;
+  if (tenant) boundTenant(tenant);
+  if (statelessRuntime() && wipe && !dryRun) throw new Error('Cleanup requires the per-row acknowledgement release.');
   if (!getSource(sourceId)) throw new Error('unknown source: ' + sourceId);
   await ensureStageTable(sourceId);
   const result = { source: sourceId, pushed: 0, failed: 0, skipped: 0, collections: {}, tenants: {}, wiped: false, dryRun };

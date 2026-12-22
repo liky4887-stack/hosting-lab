@@ -1,6 +1,7 @@
 import { withSource, listSourceIds, isSourceDisabled } from './mariadb-sources.mjs';
 import { ensureStageTable, pushSource, stageKey } from './mariadb-bridge.mjs';
 import { pickShard } from './mariadb-ring.mjs';
+import { boundTenant, statelessRuntime } from './stateless-runtime.mjs';
 
 const THRESHOLD_MB = Number(process.env.MARIADB_SHARD_THRESHOLD_MB || 40);
 export { pickShard };
@@ -34,6 +35,7 @@ export async function putBatch(tenantOrCollection, collectionOrDocs, maybeDocs) 
     collection = collectionOrDocs;
     docs = maybeDocs;
   }
+  boundTenant(tenant);
   const shards = listSourceIds();
   for (const s of shards) await ensureStageTable(s);
 
@@ -67,6 +69,8 @@ export async function putBatch(tenantOrCollection, collectionOrDocs, maybeDocs) 
 }
 
 export async function drainAll({ tenant = null, onlyOverThreshold = false } = {}) {
+  tenant ??= statelessRuntime()?.tenant ?? null;
+  if (tenant) boundTenant(tenant);
   const usage = await shardUsage();
   const results = [];
   for (const u of usage) {

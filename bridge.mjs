@@ -1,3 +1,4 @@
+import { statelessRuntime } from './stateless-runtime.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
@@ -128,6 +129,15 @@ async function proxyToErp(req, res, url, link) {
 }
 
 export async function handleBridge(req, res, url, ctx) {
+  if (statelessRuntime()) {
+    if (!url.pathname.startsWith('/api/bridge/')) return false;
+    if (!ctx?.owner) return json(res, 401, { error: 'owner session required' });
+    if (url.pathname.toLowerCase() === '/api/bridge/collection/erp_link') return json(res, 404, { error: 'not found' });
+    for (const key of ['cid', 'tenant']) {
+      const id = url.searchParams.get(key);
+      if (id && id !== statelessRuntime().tenant) return json(res, 404, { error: 'tenant not found' });
+    }
+  }
   const _apiKeyRaw = req.headers['x-api-key'];
   if (_apiKeyRaw && !ctx.apiKey) {
     try { const info = await verifyApiKey(String(_apiKeyRaw)); if (info) ctx.apiKey = info; } catch {}
@@ -171,6 +181,7 @@ export async function handleBridge(req, res, url, ctx) {
         const r = await fetch(`${link.site_url}/api/method/frappe.auth.get_logged_user`, {
           headers: { authorization: `token ${link.api_key}:${link.api_secret}`, accept: 'application/json' },
           signal: AbortSignal.timeout(8000),
+          ...(statelessRuntime() ? { redirect: 'error' } : {}),
         });
         erpAuth = r.ok;
       } catch {}

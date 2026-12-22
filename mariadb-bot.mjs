@@ -6,6 +6,7 @@ import { withSource, listSourceIds, loadSources } from './mariadb-sources.mjs';
 import { ensureStageTable, stageKey } from './mariadb-bridge.mjs';
 import { shardUsage, drainAll } from './mariadb-shard.mjs';
 import { pickShard, ringInfo } from './mariadb-ring.mjs';
+import { boundTenant, statelessRuntime } from './stateless-runtime.mjs';
 
 const TENANT = process.env.BRIDGE_TENANT || 'fiaid';
 const GENERATION = 1;
@@ -17,7 +18,15 @@ let lastTick = null;
 
 export { pickShard, ringInfo };
 
+function verifyCollection(collection) {
+  if (statelessRuntime() && String(collection).toLowerCase() === 'erp_link')
+    throw new Error('The deployment binding is not a tenant collection.');
+}
+
+
 export async function unifiedPut(collection, doc, { tenant = TENANT, mirrorToSupabase = true } = {}) {
+  boundTenant(tenant);
+  verifyCollection(collection);
   const id = doc && (doc.id || doc.name);
   if (!id) throw new Error('doc.id or doc.name required');
   const idStr = String(id);
@@ -43,6 +52,8 @@ export async function unifiedPut(collection, doc, { tenant = TENANT, mirrorToSup
 }
 
 export async function unifiedGet(collection, id, { tenant = TENANT } = {}) {
+  boundTenant(tenant);
+  verifyCollection(collection);
   const idStr = String(id);
   const keys = tenant === TENANT ? [stageKey(tenant, collection), collection] : [stageKey(tenant, collection)];
   for (const shard of listSourceIds()) {
@@ -71,6 +82,8 @@ export async function unifiedGet(collection, id, { tenant = TENANT } = {}) {
 }
 
 export async function unifiedList(collection, { tenant = TENANT, limit = 200, offset = 0 } = {}) {
+  boundTenant(tenant);
+  verifyCollection(collection);
   const byId = new Map();
   const keys = tenant === TENANT ? [stageKey(tenant, collection), collection] : [stageKey(tenant, collection)];
   for (const shard of listSourceIds()) {
@@ -112,6 +125,8 @@ export async function unifiedList(collection, { tenant = TENANT, limit = 200, of
 }
 
 export async function unifiedDelete(collection, id, { tenant = TENANT } = {}) {
+  boundTenant(tenant);
+  verifyCollection(collection);
   const idStr = String(id);
   const shard = pickShard(tenant, collection, idStr);
   let deletedShard = 0, deletedSupabase = 0;
@@ -166,7 +181,7 @@ export async function botTick() {
   try {
     loadSources({ reload: true });
     out.sources = listSourceIds();
-    const r = await drainAll({ tenant: null, onlyOverThreshold: false });
+    const r = await drainAll({ tenant: statelessRuntime()?.tenant ?? null, onlyOverThreshold: false });
     out.drained = r.results;
     lastTick = out;
     return out;

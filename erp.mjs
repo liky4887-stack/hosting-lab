@@ -1,3 +1,4 @@
+import { boundTenant, statelessRuntime } from './stateless-runtime.mjs';
 import { DB_STORES, routeStore } from './shard-format.mjs';
 import { isShardConfigured, loadShardData, insertShardRecord } from './pool-db.mjs';
 
@@ -34,7 +35,10 @@ export async function erpRequest(link, path, opts = {}) {
     authorization: `token ${link.api_key}:${link.api_secret}`,
     ...(opts.headers || {}),
   };
+  const strict = statelessRuntime();
+  if (strict && (base !== strict.erp.site_url || !path.startsWith('/api/'))) throw new Error('ERP route not available in this deployment.');
   const res = await fetch(base + path, {
+    ...(strict ? { redirect: 'error' } : {}),
     method: opts.method || 'GET',
     headers,
     body: opts.body ? JSON.stringify(opts.body) : undefined,
@@ -43,11 +47,14 @@ export async function erpRequest(link, path, opts = {}) {
   const text = await res.text();
   let data = null;
   try { data = JSON.parse(text); } catch {}
-  if (!res.ok) throw new Error(`ERP ${res.status}: ${text.slice(0, 200)}`);
+  if (!res.ok) throw new Error(strict ? `ERP ${res.status}` : `ERP ${res.status}: ${text.slice(0, 200)}`);
   return data;
 }
 
 export async function getErpLink(cid) {
+  boundTenant(cid);
+  const strict = statelessRuntime();
+  if (strict) return strict.erp;
   for (const store of DB_STORES) {
     const n = Number(store.split('-')[1]);
     if (!isShardConfigured(n, cid)) continue;
@@ -62,6 +69,7 @@ export async function getErpLink(cid) {
 }
 
 export async function saveErpLink(cid, link) {
+  if (statelessRuntime()) throw new Error('Stateless ERP binding is read-only.');
   const doc = { id: cid, cid, ...link, updatedAt: new Date().toISOString() };
   const store = routeStore(ERP_LINK_COLLECTION, cid);
   const n = Number(store.split('-')[1]);

@@ -5,11 +5,13 @@ import { getErpLink } from './erp.mjs';
 import { syncRigPlatform } from './rig-platform.mjs';
 import { buildCompanyCsv, pushCompanyCsvToGitHub } from './company-export.mjs';
 import { stateEnabled, stateLoad } from './state-store.mjs';
+import { boundTenant, statelessRuntime } from './stateless-runtime.mjs';
 
 const pendingTimers = new Map();
 const INTERVAL_MS = Number(process.env.SYNC_BOT_INTERVAL_MS || 60 * 1000);
 
 export function scheduleSync(cid, delayMs = 3000) {
+  boundTenant(cid);
   if (pendingTimers.has(cid)) return { coalesced: true, cid };
   const timer = setTimeout(async () => {
     pendingTimers.delete(cid);
@@ -24,6 +26,8 @@ export function scheduleSync(cid, delayMs = 3000) {
 let timer = null;
 
 async function loadCompanies() {
+  const strict = statelessRuntime();
+  if (strict) return strict.registry.companies;
   if (stateEnabled()) {
     const d = await stateLoad('registry');
     return d?.companies || {};
@@ -36,6 +40,7 @@ async function loadCompanies() {
 }
 
 export async function syncOneCompany(cid) {
+  boundTenant(cid);
   const r = { cid };
   try {
     const link = await getErpLink(cid);

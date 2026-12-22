@@ -1,6 +1,7 @@
 import { RIG_DOCTYPES } from './rig-platform.mjs';
 import { SYNC_DOCTYPES } from './erp.mjs';
 import { unifiedList } from './mariadb-bot.mjs';
+import { boundTenant, statelessRuntime } from './stateless-runtime.mjs';
 
 const SOURCES = [
   ...SYNC_DOCTYPES.map((d) => ({ doctype: d.doctype, collection: d.collection })),
@@ -14,6 +15,7 @@ function csvCell(value) {
 }
 
 export async function buildCompanyCsv(cid) {
+  boundTenant(cid);
   const out = [];
   for (const src of SOURCES) {
     const { rows } = await unifiedList(src.collection, { tenant: cid, limit: 200000, offset: 0 });
@@ -146,14 +148,27 @@ async function pushToDestination(cid, csv, repo, branch, token) {
 }
 
 export async function pushCompanyCsvToGitHub(cid, csv) {
+  boundTenant(cid);
   const token = process.env.GITHUB_EXPORT_TOKEN;
   if (!token) throw new Error('GITHUB_EXPORT_TOKEN is not set');
 
-  const destinations = [];
-  destinations.push({ repo: repoForCid(cid), branch: branchForCid(cid) });
-  for (const extraRepo of extraReposForCid(cid)) {
-    destinations.push({ repo: extraRepo, branch: extraBranchForCid(cid) });
+  const strict = statelessRuntime();
+  if (strict) {
+    for (const repo of strict.exports) {
+      const r = await fetch(`https://api.github.com/repos/${repo}`, {
+        headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${token}` },
+        redirect: 'error', signal: AbortSignal.timeout(10000),
+      });
+      if (!r.ok) throw new Error('Export destination privacy could not be verified.');
+      const meta = await r.json();
+      if (meta.private !== true || meta.visibility !== 'private' || meta.full_name?.toLowerCase() !== repo.toLowerCase())
+        throw new Error('Stateless raw export requires an approved private repository.');
+    }
   }
+  const destinations = strict ? strict.exports.map(repo => ({ repo, branch: `exports/${cid}` })) : [
+    { repo: repoForCid(cid), branch: branchForCid(cid) },
+    ...extraReposForCid(cid).map(repo => ({ repo, branch: extraBranchForCid(cid) })),
+  ];
 
   const seen = new Set();
   const unique = [];

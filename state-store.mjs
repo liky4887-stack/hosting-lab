@@ -1,10 +1,12 @@
 import './env.mjs';
 import pg from 'pg';
 import { poolForTenant } from './pool-db.mjs';
+import { statelessMode, statelessRuntime } from './stateless-runtime.mjs';
 
 let pool = null, ensured = false;
 
 export function stateEnabled() {
+  if (statelessMode()) { statelessRuntime(); return true; }
   if (process.env.LAB_TEST_FIXTURES === '1' || process.env.NODE_ENV === 'test') return false;
   if (process.env.LAB_STATE_IN_DB === '0') return false;
   if (process.env.LAB_STATE_IN_DB === '1') return true;
@@ -16,7 +18,7 @@ function getPool() {
   const s = poolForTenant('__state__')?.stores?.['1'];
   if (!s) throw new Error('no lab pool store-1');
   const p = String(s.ssl ?? 'auto').toLowerCase();
-  const ssl = (p === '1' || p === 'true') ? { rejectUnauthorized: false } : false;
+  const ssl = statelessMode() ? { rejectUnauthorized: true } : (p === '1' || p === 'true') ? { rejectUnauthorized: false } : false;
   pool = new pg.Pool({ host: s.host, port: Number(s.port), user: s.user, password: s.password, database: s.db || 'postgres', ssl, max: 2 });
   return pool;
 }

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import mysql from 'mysql2/promise';
+import { statelessMode, statelessRuntime } from './stateless-runtime.mjs';
 
 const CONFIG_PATH = process.env.MARIADB_SOURCES_FILE || path.join(process.cwd(), 'mariadb-sources.json');
 const RUNTIME_PATH = path.join(process.cwd(), 'mariadb-sources.runtime.json');
@@ -64,6 +65,7 @@ function getPool(id) {
       enableKeepAlive: true,
       keepAliveInitialDelay: 10000,
       multipleStatements: false,
+      ...(statelessMode() ? { ssl: { rejectUnauthorized: true } } : {}),
     });
     pools.set(id, p);
   }
@@ -81,6 +83,7 @@ function isLockError(e) {
 }
 
 export function loadSources({ reload = false } = {}) {
+  if (statelessMode()) return { sources: statelessRuntime().sources };
   if (cache && !reload) return cache;
 
   const envJson = process.env.MARIADB_SOURCES_JSON;
@@ -104,6 +107,7 @@ export function loadSources({ reload = false } = {}) {
 }
 
 export function addSources(newSources) {
+  if (statelessMode()) throw new Error('Stateless MariaDB configuration is read-only.');
   const cur = loadSources({ reload: true });
   const merged = { ...(cur.sources || {}), ...(newSources || {}) };
   cache = { sources: merged };
