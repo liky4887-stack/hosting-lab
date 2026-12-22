@@ -31,12 +31,12 @@ function createEnrollmentStore({tenant,pool}){
  * Owner principal is pinned out of band. Auth callbacks cannot rely on unverified headers,
  * a caller-provided member label, a role cookie, or the person's existing staff code.
  */
-export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifications,runtimePool,indexKey,erpOrigin,readCredential,request,now,authenticateStaffTransport}={}){
+export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifications,runtimePool,privateRegistry,indexKey,erpOrigin,readCredential,request,readExact,now,authenticateStaffTransport}={}){
  if(typeof authenticateStaffTransport!=='function')throw new Error('Private staff receiver is not configured.');
  const validatedManifest=structuredClone(manifest);
  checkRigEnrollmentManifest({manifest:validatedManifest,profiles, classifications});
- const registry=createRigPostgresAppRegistry({tenant,pool:runtimePool,indexKey,initialEnrollmentOnly:true});
- const staff=createRigAppCodePrivateTransport({service:createRigAppCodeReadService({tenant,manifest:validatedManifest,registry,erpOrigin,readCredential,request,now}),authenticateCaller:authenticateStaffTransport});
+ const registry=privateRegistry??createRigPostgresAppRegistry({tenant,pool:runtimePool,indexKey,initialEnrollmentOnly:true});
+ const staff=createRigAppCodePrivateTransport({service:createRigAppCodeReadService({tenant,manifest:validatedManifest,registry,erpOrigin,readCredential,request,readExact,now}),authenticateCaller:authenticateStaffTransport});
  return async req=>{
   const u=new URL(req.url);
   if(u.origin!==staffOrigin||!/^\/v1\/(?:slots(?:\/.*)?|session\/(?:code|logout))$/.test(u.pathname))return report(404,'not_found');
@@ -75,8 +75,8 @@ export function createPrivateRigOwnerEnrollment({tenant,manifest,profiles,classi
 // hook, not a public endpoint or a request to the staff receiver. Bindings are from
 // that service's private Cloudflare environment and resolved from the approved map.
 // Never pass public Worker env, caller-supplied names, or browser-supplied values.
-export function createPrivateRigCloudflareEnrollment({tenant,manifest,profiles,classifications,enrollmentPool,indexKey,bindings,authenticateProvisioner,approvedOwner}={}){
- if(!approvedIdentity(approvedOwner)||typeof authenticateProvisioner!=='function'||typeof enrollmentPool?.query!=='function'||!Buffer.isBuffer(indexKey)||indexKey.length!==32||!Array.isArray(bindings)||bindings.length<1||bindings.length>99)throw new Error('Private secret enrollment is not configured.');
+export function createPrivateRigCloudflareEnrollment({tenant,manifest,profiles,classifications,enrollmentPool,indexKey,bindings,adoptVerifier,authenticateProvisioner,approvedOwner}={}){
+ if(!approvedIdentity(approvedOwner)||typeof authenticateProvisioner!=='function'||(typeof adoptVerifier!=='function'&&typeof enrollmentPool?.query!=='function')||!Buffer.isBuffer(indexKey)||indexKey.length!==32||!Array.isArray(bindings)||bindings.length<1||bindings.length>99)throw new Error('Private secret enrollment is not configured.');
  const validatedManifest=structuredClone(manifest);
  const policy=checkRigEnrollmentManifest({manifest:validatedManifest,profiles,classifications});
  const members=createRigMemberViewResolver({tenant,...validatedManifest,requireExactItems:true});
@@ -85,7 +85,7 @@ export function createPrivateRigCloudflareEnrollment({tenant,manifest,profiles,c
   if(!b||Object.getPrototypeOf(b)!==Object.prototype||Object.keys(b).length!==2||!Object.hasOwn(b,'name')||!Object.hasOwn(b,'identity')||typeof b.name!=='string'||!/^RIG_EMPLOYEE_CODE_[0-9]{3}$/.test(b.name)||byLabel.has(b.name)||seen.has(b.identity)||!policy.canEnroll(b.identity)||!members.isApprovedMember({tenant,identity:b.identity}))throw new Error('Invalid private Cloudflare secret map.');
   seen.add(b.identity);byLabel.set(b.name,b.identity);
  }
- const put=createEnrollmentStore({tenant,pool:enrollmentPool});
+ const put=typeof adoptVerifier==='function'?null:createEnrollmentStore({tenant,pool:enrollmentPool});
  let running=false;
  return async ({context,secretBindings}={})=>{
   const skipped=Object.freeze({applied:0,unchanged:0,missing:0,conflict:0});
@@ -103,6 +103,11 @@ export function createPrivateRigCloudflareEnrollment({tenant,manifest,profiles,c
      const code=typeof input==='string'?input:typeof input?.get==='function'?await input.get():null;
      if(!codeOK(code)){conflict++;continue;}
      const record=await buildRigAppCodeVerifier({tenant,identity,code,indexKey:key});
+     if(typeof adoptVerifier==='function'){
+      const outcome=await adoptVerifier({tenant,record,operator:actor.principal});
+      if(outcome==='applied')applied++;else if(outcome==='unchanged')unchanged++;else conflict++;
+      continue;
+     }
      if(await put({record,operator:actor.principal})){applied++;continue;}
      // Reapplying the exact same still-active binding is idempotent. A new value
      // for an existing row is never treated as installed or as a silent rotation.

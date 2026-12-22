@@ -1,0 +1,43 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,writeFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import {execFileSync} from 'node:child_process';
+const optional=process.env.RIG_LOCAL_MINIFLARE_ENTRY,build=process.env.RIG_LOCAL_ESBUILD,frontend=process.env.RIG_LOCAL_WORKER_ENTRY;
+const tenant='fixture-company',owner='fixture-admin',role='superintendent',value='FixtureAlphaCode12345678',proof='01234567890123456789012345',disableProof='01234567890123456789012346';
+const slot=1,point='p01',name='Fixture Rig 1';
+const plan={tenant,manifest:{slots:Array.from({length:12},(_,i)=>i+1===slot?{slot,status:'linked',rig:name,points:[point],records:{}}:{slot:i+1,status:'pending_real'}),members:[{identity:role,viewOnly:true,grants:[{slot,points:[point],writePoints:[],artwork:null,items:[{point,name,view:true,edit:false}]}]}],artwork:{}},profiles:[{identity:role,role,assignedSlots:[]}],classifications:[{slot,point,name,domain:'rig-identity'}]};
+test('local workerd: named ingress, SQLite auth storage, owner-only exact matching, role disable', {skip:!optional||!build||!frontend,timeout:28000},async()=>{
+ const {Miniflare,convertV4MiniflareOptions}=await import(optional),tmp=await mkdtemp(join(tmpdir(),'rig-cf-fixture-'));let mf;
+ try{
+  const bundle=(source,id)=>{const dest=join(tmp,`${id}.mjs`);execFileSync(build,[source,'--bundle','--platform=node','--format=esm','--external:cloudflare:workers',`--outfile=${dest}`],{stdio:'pipe'});return dest;};
+  const component='deploy/rig-private-cloudflare/';const fixtures=join(tmp,'fixtures.mjs');
+  await writeFile(fixtures,`import {WorkerEntrypoint} from 'cloudflare:workers';
+    export class FixtureConfig extends WorkerEntrypoint {get(){return ${JSON.stringify(JSON.stringify(plan))}}}
+    export class FixtureKey extends WorkerEntrypoint {get(){return '8a'.repeat(32)}}
+    export class Limiter extends WorkerEntrypoint {limit(){return {success:true}}}
+    export class FixtureControl extends WorkerEntrypoint {verifyRigOwnerDeployment(ref){return ref===${JSON.stringify(proof)}?{verified:true,tenant:'${tenant}',principal:'${owner}',purpose:'rig-initial-enrollment'}:ref===${JSON.stringify(disableProof)}?{verified:true,tenant:'${tenant}',principal:'${owner}',purpose:'rig-disable-enrollment',role:'${role}'}:null}}
+    export class FixtureConnector extends WorkerEntrypoint {readExact(q){return q.tenant==='${tenant}'&&q.point==='${point}'&&q.name==='${name}'?{doctype:q.doctype,name:q.name,rig_name:'Fixture Rig only',hidden:'No leak'}:null}}
+    export default {fetch(){return new Response(null,{status:404})}};
+  `);
+  const harness=join(tmp,'owner-harness.mjs');await writeFile(harness,`export default {async fetch(r,env){const url=new URL(r.url);const out=url.pathname==='/apply'?await env.ADMIN.apply(url.searchParams.get('ref')):await env.ADMIN.disable(url.searchParams.get('ref'),'${role}');return Response.json(out)}}`);
+  const frontPath=join(tmp,'front-input.mjs');await writeFile(frontPath,`import {records} from ${JSON.stringify(frontend)}; export default {fetch:records};`);
+  const worker=(name,scriptPath,extra={})=>({name,scriptPath,modulesRoot:tmp,modules:true,compatibilityDate:'2026-12-17',compatibilityFlags:['nodejs_compat','fetch_redirect_error'],...extra});
+  const b=(name,entrypoint)=>({name,entrypoint});const fx=entrypoint=>b('fixtures',entrypoint),privateBinding={RIG_PRIVATE_ROLE_CONFIG:fx('FixtureConfig'),RIG_REGISTRY_INDEX_KEY:fx('FixtureKey')};
+  mf=new Miniflare(convertV4MiniflareOptions({workers:[
+   worker('front',bundle(frontPath,'front'),{bindings:{RIG_APP_CODE_GATE:'1'},serviceBindings:{RIG_SCOPED_PANELS:b('receiver','RigPrivateStaffReceiver'),RIG_RECORDS_RATE:fx('Limiter')}}),
+   worker('fixtures',fixtures),
+   worker('registry',bundle(component+'registry-worker.mjs','registry'),{bindings:{RIG_REGISTRY_TENANT:tenant},durableObjects:{RIG_AUTH_SQLITE:{className:'RigAuthSqliteObject',useSQLite:true}}}),
+   worker('receiver',bundle(component+'receiver.mjs','receiver'),{serviceBindings:{...privateBinding,RIG_NATIVE_EXACT_CONNECTOR:fx('FixtureConnector'),RIG_EMPLOYEE_RUNTIME:b('registry','RigAuthRuntime')}}),
+   worker('owner',bundle(component+'owner-provisioning.mjs','owner'),{bindings:{RIG_PINNED_OWNER:owner,RIG_EMPLOYEE_CODE_002:value},serviceBindings:{...privateBinding,RIG_OWNER_CONTROL_PLANE:fx('FixtureControl'),RIG_EMPLOYEE_ENROLLMENT:b('registry','RigAuthEnrollment')}}),
+   worker('owner-harness',harness,{serviceBindings:{ADMIN:b('owner','RigPrivateOwnerProvisioning')}}),
+  ]}));
+  for(const target of ['registry','receiver','owner'])assert.equal((await (await mf.getWorker(target)).fetch('http://fixture.invalid/v1/slots')).status,404,target);
+  const admin=await mf.getWorker('owner-harness');
+  const doApply=async (path,ref)=>await (await admin.fetch(`http://fixture.invalid/${path}?ref=${ref}`)).json();
+  assert.equal((await doApply('apply','00000000000000000000000000')).status,'not_authorized');
+  assert.equal((await doApply('apply',proof)).status,'ready');
+  const base='https://rig.faiad-bergen.workers.dev';
+  const call=(suffix='',cookie,body)=>mf.dispatchFetch(base+'/api/rig-records'+suffix,{method:body?'POST':'GET',headers:{...(cookie?{Cookie:cookie}:{}),...(body?{Origin:base,'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  assert.equal((await call()).status,401);
+  const access=await call('/session',null,{password:value});assert.equal(access.status,200,await access.clone().text());assert.deepEqual(await access.json(),{refresh:true});
+  const cookie=access.headers.get('Set-Cookie').split(';')[0];const view=await call('',cookie);assert.equal(view.status,200);assert.deepEqual((await view.json()).slots,[1]);
+  assert.equal((await doApply('disable',disableProof)).status,'disabled');assert.equal((await call('',cookie)).status,401);
+ }finally{if(mf)await mf.dispose();await rm(tmp,{recursive:true,force:true});}
+});
