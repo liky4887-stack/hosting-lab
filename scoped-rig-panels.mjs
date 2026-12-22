@@ -51,7 +51,7 @@ export function createScopedRigPanelHandler({tenant, verifyActor, getApprovedSlo
    const s=scopedPanelSpecs[point],name=s.relation==='identity'?map.rig:map.records[point];
    if(name==null)return json({fields:[]});
    if(!configuredName(name))return notFound();
-   const row=await readExactAsActor({actor,tenant,doctype:s.doctype,name});
+   const row=await readExactAsActor({actor,tenant,point,doctype:s.doctype,name});
    if(!row||row.name!==name||row.doctype!==s.doctype||(s.relation==='rig'&&row.rig!==map.rig))return notFound();
    const selected=s.child?(Array.isArray(row[s.child])?row[s.child].slice(0,6):[]):[row];
    const fields=[];
