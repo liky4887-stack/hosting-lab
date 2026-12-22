@@ -1,7 +1,7 @@
 name: Hosting Lab checks
 on:
   push:
-    branches: ['main', 'feat/tenant-operations', 'feat/provider-status-monitor', 'feat/recovery-worker', 'feat/fiaid-stateless-runtime', 'feat/fiaid-combined-candidate']
+    branches: ['main', 'feat/tenant-operations', 'feat/provider-status-monitor', 'feat/recovery-worker', 'feat/fiaid-stateless-runtime', 'feat/fiaid-combined-candidate', 'feat/fiaid-scoped-panel-commands']
   pull_request:
     branches: ['main']
 permissions:
@@ -57,7 +57,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - run: node --test test-rig-private-coverage.mjs test-scoped-rig-panels.mjs
+      - run: node --test test-rig-private-coverage.mjs test-scoped-rig-panels.mjs test-rig-panel-commands.mjs
   erp-replacement-preflight:
     runs-on: ubuntu-latest
     timeout-minutes: 5
