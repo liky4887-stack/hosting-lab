@@ -19,12 +19,17 @@ function tlsUrl(raw, protocol) {
 export function validateStatelessRuntime(manifest, { tenant, bridgeTenant, secret }) {
   if (!fields(manifest, ['version', 'tenants']) || manifest.version !== 1 || !Array.isArray(manifest.tenants) ||
       !slug.test(tenant ?? '') || bridgeTenant !== tenant || typeof secret !== 'function') invalid();
-  const known = new Set(), refs = new Set();
+  const known = new Set(), refs = new Set(), repositories = new Set();
   for (const item of manifest.tenants) {
     if (!fields(item, ['id', 'secretRef', 'exportRepos']) || !slug.test(item.id ?? '') || !ref.test(item.secretRef ?? '') ||
         known.has(item.id) || refs.has(item.secretRef) || !Array.isArray(item.exportRepos) || !item.exportRepos.length ||
         !item.exportRepos.every(value => typeof value === 'string' && repoMatch.test(value)) ||
         new Set(item.exportRepos.map(x => x.toLowerCase())).size !== item.exportRepos.length) invalid();
+    for (const repo of item.exportRepos) {
+      const normalized=repo.toLowerCase();
+      if(repositories.has(normalized)) invalid();
+      repositories.add(normalized);
+    }
     known.add(item.id); refs.add(item.secretRef);
   }
   const selected = manifest.tenants.find(item => item.id === tenant);

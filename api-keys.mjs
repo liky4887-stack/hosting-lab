@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { stateEnabled, stateLoad, stateSave } from './state-store.mjs';
-import { statelessMode } from './stateless-runtime.mjs';
+import { boundTenant, statelessMode, statelessRuntime } from './stateless-runtime.mjs';
 
 const COLLECTION = 'apikeys';
 const FILE_PATH = path.join(process.env.HOME || process.cwd(), '.hosting-lab-apikeys.json');
@@ -33,6 +33,7 @@ async function saveStore(store) {
 }
 
 export async function createApiKey({ cid, label, scopes }) {
+  boundTenant(cid);
   if (!cid || !/^[a-z][a-z0-9-]{1,30}$/.test(cid)) throw new Error('invalid cid');
   const raw = 'hl_' + crypto.randomBytes(24).toString('base64url');
   const valid = ['read', 'write', 'admin'];
@@ -54,13 +55,14 @@ export async function verifyApiKey(raw) {
   const h = hashKey(raw);
   const store = await loadStore();
   const key = store.keys.find(k => k.hash === h && !k.revokedAt);
-  if (!key) return null;
+  if (!key || (statelessRuntime() && key.cid !== statelessRuntime().tenant)) return null;
   key.lastUsedAt = new Date().toISOString();
   await saveStore(store);
   return { id: key.id, cid: key.cid, label: key.label, scopes: key.scopes };
 }
 
 export async function listApiKeys(cid) {
+  if (statelessRuntime()) { cid ??= statelessRuntime().tenant; boundTenant(cid); }
   const store = await loadStore();
   return store.keys.filter(k => !k.revokedAt && (!cid || k.cid === cid))
     .map(k => ({ id: k.id, cid: k.cid, label: k.label, scopes: k.scopes, createdAt: k.createdAt, lastUsedAt: k.lastUsedAt }));
@@ -69,7 +71,7 @@ export async function listApiKeys(cid) {
 export async function revokeApiKey(id) {
   const store = await loadStore();
   const k = store.keys.find(x => x.id === id);
-  if (!k) return false;
+  if (!k || (statelessRuntime() && k.cid !== statelessRuntime().tenant)) return false;
   k.revokedAt = new Date().toISOString();
   await saveStore(store);
   return true;
