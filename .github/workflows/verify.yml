@@ -46,7 +46,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - run: node --test test-stage-row-transfer.mjs
+      - run: node --test test-stage-row-transfer.mjs test-rig-disposable-cleanup-evidence.mjs
   private-erp-coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 5
