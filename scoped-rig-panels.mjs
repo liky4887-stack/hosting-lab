@@ -25,28 +25,37 @@ export const scopedPanelSpecs = Object.freeze({
  p20:spec('Code Class','code activity_class','assigned'),
  p21:spec('Rate Tier','tier_name rate','assigned'),
 });
-const route = /^\/v1\/slots\/([1-9]|1[0-2])(?:\/panels\/(p(?:0[1-9]|1[0-9]|2[01])))?$/;
+const route = /^\/v1\/slots\/([1-9]|1[0-2])(?:\/(?:panels\/(p(?:0[1-9]|1[0-9]|2[01]))|media\/(wide|portrait)))?$/;
 const configuredName = name => typeof name==='string'&&name.trim()&&name.length<=140;
 const json = (body,status=200) => Response.json(body,{status,headers:{'Cache-Control':'no-store, private','Vary':'Cookie','X-Content-Type-Options':'nosniff'}});
 const notFound = () => json({error:'not_found'},404);
 const scalar = value => (typeof value==='string'||typeof value==='boolean'||(typeof value==='number'&&Number.isFinite(value)))&&String(value).length<=1500;
 
-export function createScopedRigPanelHandler({tenant, verifyActor, getApprovedSlot, readExactAsActor}) {
+export function createScopedRigPanelHandler({tenant, verifyActor, getApprovedSlot, readExactAsActor, listSlots}) {
  if (!/^[a-z][a-z0-9-]{1,39}$/.test(tenant||'')||![verifyActor,getApprovedSlot,readExactAsActor].every(f=>typeof f==='function'))
   throw new Error('Scoped Rig panels are not configured.');
  return async request => {
   const url=new URL(request.url), match=route.exec(url.pathname);
-  if(request.method!=='GET'||!match||url.search)return notFound();
+  const roster=url.pathname==='/v1/slots';
+  if(request.method!=='GET'||(!match&&!roster)||url.search)return notFound();
   const auth=/^__Host-rig_actor=([a-zA-Z0-9_-]{32,512})$/.exec(request.headers.get('Cookie')||'');
   if(!auth)return json({error:'sign_in_required'},401);
   try {
    const actor=await verifyActor(auth[1]);
    if(!actor||actor.tenant!==tenant||!configuredName(actor.identity)||!Array.isArray(actor.points))return json({error:'sign_in_required'},401);
+   if(roster){
+    if(typeof listSlots!=='function')return notFound();
+    const slots=await listSlots({tenant,actor});
+    if(!Array.isArray(slots)||slots.length>12||new Set(slots).size!==slots.length||slots.some(v=>!Number.isSafeInteger(v)||v<1||v>12))return notFound();
+    return json({slots});
+   }
    const slot=Number(match[1]), map=await getApprovedSlot({tenant,slot,actor});
+   if(map?.tenant===tenant&&map.slot===slot&&map.status==='pending_real')return match[2]||match[3]?notFound():json({slot,status:'pending_real'});
    if(!map||!configuredName(map.rig)||map.slot!==slot||map.tenant!==tenant||!Array.isArray(map.points)||
       !map.records||typeof map.records!=='object'||Array.isArray(map.records))return notFound();
    const allowed=Object.keys(scopedPanelSpecs).filter(id=>actor.points.includes(id)&&map.points.includes(id));
-   if(!match[2])return json({slot,status:'linked',points:allowed});
+   if(match[3]){const art=map.media?.[match[3]];return art?json({asset:art}):notFound();}
+   if(!match[2])return json({slot,status:'linked',points:allowed,...(typeof map.hasArt==='boolean'?{hasArt:map.hasArt}:{})});
    const point=match[2];if(!allowed.includes(point))return notFound();
    const s=scopedPanelSpecs[point],name=s.relation==='identity'?map.rig:map.records[point];
    if(name==null)return json({fields:[]});

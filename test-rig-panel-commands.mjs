@@ -6,7 +6,7 @@ const fixture=(point='p08')=>({actorSession,slot:1,point,requestId,payload:{inpu
 function setup(extra={}){
  const trace=[];
  const wrap=(id,callback)=>(...args)=>{trace.push(id);return callback(...args);};
- const deps={tenant,verifyActor:wrap('actor',()=>({tenant,identity:'fixture-person',points:Object.keys(rigPanelCommands)})),getApprovedSlot:wrap('slot',()=>({tenant,rig,slot:1,points:Object.keys(rigPanelCommands)})),
+ const deps={tenant,verifyActor:wrap('actor',()=>({tenant,identity:'fixture-person',points:Object.keys(rigPanelCommands)})),getApprovedSlot:wrap('slot',()=>({tenant,rig,slot:1,points:Object.keys(rigPanelCommands),writePoints:Object.keys(rigPanelCommands)})),
  authorizeAndValidate:wrap('authorize',(_c,p)=>({approved:true,nativeInput:p})),claim:wrap('claim',()=>({status:'claimed_new'})),
  getCanonicalIfPreviouslyCommitted:wrap('recover',({doctype})=>({doctype,name:doctype==='Rig'?rig:name,rig})),executeNativeOnce:wrap('execute',({doctype})=>({doctype,name:doctype==='Rig'?rig:name,rig})),
  saveCanonicalReceipt:wrap('receipt',()=>{}),readCanonicalAsActor:wrap('read',({doctype,subsection})=>({doctype,name:doctype==='Rig'?rig:name,rig,...(subsection?{[subsection]:[]}:{} )})),
