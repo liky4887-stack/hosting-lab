@@ -27,3 +27,15 @@ test('rejects incomplete grids, configured pending records, leadership-write gra
   const f=sample();bad(f);assert.throws(()=>createRigMemberViewResolver(f),/Invalid private/);
  }
 });
+test('strict app grants enforce exact item scope and cannot inherit edit authority',async()=>{
+ const f=sample();f.requireExactItems=true;f.slots[1].records={p08:'Repair exact'};
+ f.members[0].grants[0].items=[]; // the person can see the window but not this bound identity record
+ f.members[0].grants[1].items=[];
+ f.members[1].grants[0].items=[{point:'p08',name:'Repair exact',view:true,edit:true}];
+ const r=createRigMemberViewResolver(f);
+ const first=await r.getApprovedSlot({actor:actor('person-a'),tenant,slot:1});assert.deepEqual(first.points,[]);assert.deepEqual(first.editTargets,{});
+ const second=await r.getApprovedSlot({actor:actor('person-b'),tenant,slot:2});assert.deepEqual(second.points,['p08']);assert.deepEqual(second.editTargets,{p08:'Repair exact'});
+ for(const change of [x=>{x.name='Other repair';},x=>{x.view=false;},x=>{x.edit=false;}]){
+  const copy=structuredClone(f);change(copy.members[1].grants[0].items[0]);assert.throws(()=>createRigMemberViewResolver(copy),/Invalid private/);
+ }
+});

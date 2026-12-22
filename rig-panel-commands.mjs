@@ -44,10 +44,12 @@ export function createRigPanelCommandCoordinator(deps) {
    const binding=await deps.getApprovedSlot({actor,slot,tenant});
    if(!binding||binding.tenant!==tenant||binding.slot!==slot||!scalarName(binding.rig)||!Array.isArray(binding.points)||!binding.points.includes(point))return result('slot_not_approved');
    if(!Array.isArray(binding.writePoints)||!binding.writePoints.includes(point))return result('native_workflow_not_authorized');
-   const context={tenant,actor,slot,point,requestId,rig:binding.rig,...spec};
+   const targetName=binding.editTargets?.[point];
+   if(binding.editTargets!==undefined&&!scalarName(targetName))return result('native_workflow_not_authorized');
+   const context={tenant,actor,slot,point,requestId,rig:binding.rig,...spec,...(targetName?{targetName}:{})};
    // Must be a named native workflow, not resource POST on an arbitrary user type.
    const validated=await deps.authorizeAndValidate(context,payload);
-   if(!validated||validated.approved!==true||!validated.nativeInput)return result('native_workflow_not_authorized');
+   if(!validated||validated.approved!==true||!validated.nativeInput||(targetName&&validated.targetName!==targetName))return result('native_workflow_not_authorized');
    const ready={...context,nativeInput:validated.nativeInput};
    // Atomically claim in tenant-owned durable storage by actor, slot, point, request ID AND canonical input.
    const claim=await deps.claim(ready);
@@ -59,7 +61,7 @@ export function createRigPanelCommandCoordinator(deps) {
    }else{
     try {receipt=await deps.executeNativeOnce(ready);} catch {return result('native_result_unconfirmed');}
    }
-   if(!receipt||receipt.doctype!==spec.doctype||!scalarName(receipt.name)||receipt.rig!==binding.rig)
+   if(!receipt||receipt.doctype!==spec.doctype||!scalarName(receipt.name)||receipt.rig!==binding.rig||(targetName&&receipt.name!==targetName))
     return result('native_result_unconfirmed');
    await deps.saveCanonicalReceipt(ready,receipt);
    const row=await deps.readCanonicalAsActor({...ready,name:receipt.name});

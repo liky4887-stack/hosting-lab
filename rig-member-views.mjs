@@ -13,14 +13,14 @@ const sharedBenchCandidates=new Set(['p06','p08','p12','p13','p14','p15','p16','
 const retire=()=>{throw new Error('Invalid private Rig member views configuration.');};
 // The full grid contains 12 positions; each signed-in person receives only their configured positions.
 // No production config, company data, or assets belong in the repository.
-export function createRigMemberViewResolver({tenant,slots,members,artwork}={}){
+export function createRigMemberViewResolver({tenant,slots,members,artwork,requireExactItems=false}={}){
  if(!/^[a-z][a-z0-9-]{1,39}$/.test(tenant??'')||!Array.isArray(slots)||slots.length!==12||!Array.isArray(members)||!plain(artwork))retire();
- const statuses=new Map(), linkedPoints=new Map();const configured=[];
+ const statuses=new Map(),linkedPoints=new Map(),linkedSlots=new Map();const configured=[];
  for(const s of slots){
   if(!plain(s)||!slot(s.slot)||statuses.has(s.slot)||!['pending_real','linked'].includes(s.status))retire();
   if(s.status==='linked'){
    if(!keys(s,['slot','status','rig','points','records']))retire();
-   const {status,...data}=s;configured.push(data);linkedPoints.set(s.slot,s.points);
+   const {status,...data}=s;configured.push(data);linkedPoints.set(s.slot,s.points);linkedSlots.set(s.slot,data);
   }else if(!keys(s,['slot','status']))retire();
   statuses.set(s.slot,s.status);
  }
@@ -41,11 +41,22 @@ export function createRigMemberViewResolver({tenant,slots,members,artwork}={}){
    typeof member.viewOnly!=='boolean'||!Array.isArray(member.grants)||member.grants.length>12)retire();
   const grants=new Map();
   for(const g of member.grants){
-   if(!keys(g,['slot','points','writePoints','artwork'])||!slot(g.slot)||grants.has(g.slot)||!points(g.points)||!points(g.writePoints)||
+   if(!keys(g,['slot','points','writePoints','artwork','items'])||!slot(g.slot)||grants.has(g.slot)||!points(g.points)||!points(g.writePoints)||
     !g.writePoints.every(p=>g.points.includes(p)&&sharedBenchCandidates.has(p))||(member.viewOnly&&g.writePoints.length)||
     (statuses.get(g.slot)==='linked'&&!g.points.every(p=>linkedPoints.get(g.slot).includes(p)))||
     (g.artwork!==null&&!media.has(g.artwork))||(statuses.get(g.slot)==='pending_real'&&(g.points.length||g.artwork!==null)))retire();
-   grants.set(g.slot,Object.freeze({...g,points:Object.freeze([...g.points]),writePoints:Object.freeze([...g.writePoints])}));
+   const items=new Map();const slotData=linkedSlots.get(g.slot);
+   if(g.items!==undefined||requireExactItems){
+    if(!Array.isArray(g.items)||g.items.length>21)retire();
+    for(const rule of g.items){
+     if(!keys(rule,['point','name','view','edit'])||!g.points.includes(rule.point)||items.has(rule.point)||!name(rule.name)||
+        typeof rule.view!=='boolean'||typeof rule.edit!=='boolean'||(!rule.view&&!rule.edit)||rule.edit&&!rule.view||
+        (rule.point==='p01'?slotData?.rig:slotData?.records?.[rule.point])!==rule.name||rule.edit!==g.writePoints.includes(rule.point))retire();
+     items.set(rule.point,Object.freeze({...rule}));
+    }
+    if(g.writePoints.some(p=>items.get(p)?.edit!==true))retire();
+   }
+   grants.set(g.slot,Object.freeze({...g,points:Object.freeze([...g.points]),writePoints:Object.freeze([...g.writePoints]),items}));
   }
   memberByName.set(member.identity,grants);
  }
@@ -61,8 +72,14 @@ export function createRigMemberViewResolver({tenant,slots,members,artwork}={}){
    const grant=requested===tenant&&grantMap(actor)?.get(selected);if(!grant)return null;
    const status=statuses.get(selected);if(status==='pending_real')return Object.freeze({tenant,slot:selected,status});
    const record=await resolveApproved({tenant,slot:selected,actor});if(!record)return null;
-   const allowed=Object.freeze(grant.points.filter(p=>record.points.includes(p)&&actor.points.includes(p)));
-   return Object.freeze({...record,status,points:allowed,writePoints:Object.freeze(grant.writePoints.filter(p=>allowed.includes(p))),hasArt:grant.artwork!==null,
+   const allowed=Object.freeze(grant.points.filter(p=>{
+    if(!record.points.includes(p)||!actor.points.includes(p))return false;
+    const exact=p==='p01'?record.rig:record.records[p];
+    return !requireExactItems||!exact||grant.items.get(p)?.view===true;
+   }));
+   const writePoints=Object.freeze(grant.writePoints.filter(p=>allowed.includes(p)));
+   const editTargets=Object.freeze(Object.fromEntries(writePoints.filter(p=>grant.items.has(p)).map(p=>[p,grant.items.get(p).name])));
+   return Object.freeze({...record,status,points:allowed,writePoints,...(requireExactItems?{editTargets}:{}),hasArt:grant.artwork!==null,
     media:grant.artwork===null?null:media.get(grant.artwork)});
   },
  });

@@ -7,7 +7,7 @@ import {createRigFrappeServiceReader} from './rig-frappe-service-read.mjs';
 export function createRigAppCodeReadService({tenant,manifest,registry,erpOrigin,readCredential,request,now}={}){
  if(!manifest||Object.getPrototypeOf(manifest)!==Object.prototype||Object.keys(manifest).length!==3||
     !['slots','members','artwork'].every(key=>Object.hasOwn(manifest,key))||!registry)throw new Error('Rig app code service is not configured.');
- const members=createRigMemberViewResolver({tenant,slots:manifest.slots,members:manifest.members,artwork:manifest.artwork});
+ const members=createRigMemberViewResolver({tenant,slots:manifest.slots,members:manifest.members,artwork:manifest.artwork,requireExactItems:true});
  const approved=({tenant:t,identity})=>members.isApprovedMember({tenant:t,identity})?members.readApprovedPoints({tenant:t,identity}):null;
  const {indexKey,takeSourceAttempt,takeMemberAttempt,readCodeByIndex,createSession,readActiveSession,revokeSession}=registry;
  const auth=createRigAppCodeAuth({tenant,indexKey,takeSourceAttempt,takeMemberAttempt,readCodeByIndex,readApprovedPoints:approved,createSession,readActiveSession,revokeSession,now});

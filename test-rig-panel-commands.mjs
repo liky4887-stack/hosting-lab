@@ -38,3 +38,13 @@ test('actor and exact slot must both permit the requested point before native au
  const noSlot=setup({getApprovedSlot:()=>({tenant,rig,slot:1,points:['p09']})});
  assert.equal((await noSlot.run(fixture())).status,'slot_not_approved');assert(!noSlot.trace.includes('authorize'));
 });
+test('an exact app edit grant requires the adapter to confirm the same named target before any native call',async()=>{
+ const binding=()=>({tenant,rig,slot:1,points:['p08'],writePoints:['p08'],editTargets:{p08:name}});
+ const refused=setup({getApprovedSlot:binding,authorizeAndValidate:()=>({approved:true,nativeInput:{},targetName:'other-fixture-item'})});
+ assert.equal((await refused.run(fixture())).status,'native_workflow_not_authorized');assert(!refused.trace.includes('execute'));
+ const allowed=setup({getApprovedSlot:binding,authorizeAndValidate:c=>({approved:true,nativeInput:{},targetName:c.targetName})});
+ assert.deepEqual(await allowed.run(fixture()),{status:'verified',record:name});
+ const wrongReceipt=setup({getApprovedSlot:binding,authorizeAndValidate:c=>({approved:true,nativeInput:{},targetName:c.targetName}),
+  executeNativeOnce:({doctype})=>({doctype,name:'other-fixture-item',rig})});
+ assert.equal((await wrongReceipt.run(fixture())).status,'native_result_unconfirmed');assert(!wrongReceipt.trace.includes('stage'));
+});

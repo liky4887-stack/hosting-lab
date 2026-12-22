@@ -5,7 +5,7 @@ import {buildRigAppCodeVerifier} from './rig-app-code.mjs';
 const tenant='fixture-rig-company',erpOrigin='https://service-erp.invalid',indexKey=Buffer.alloc(32,7);
 const codes={alpha:'FixtureAlphaCode12345678',bravo:'FixtureBravoCode12345678',unlisted:'UnlistedPersonCode123456'};
 const slots=Array.from({length:12},(_,i)=>i<2?{slot:i+1,status:'linked',rig:`Fixture Rig ${i+1}`,points:['p01'],records:{}}:{slot:i+1,status:'pending_real'});
-const members=['alpha','bravo'].map((identity,i)=>({identity,viewOnly:true,grants:[{slot:i+1,points:['p01'],writePoints:[],artwork:identity}]}));
+const members=['alpha','bravo'].map((identity,i)=>({identity,viewOnly:true,grants:[{slot:i+1,points:['p01'],writePoints:[],artwork:identity,items:[{point:'p01',name:`Fixture Rig ${i+1}`,view:true,edit:false}]}]}));
 const artwork=Object.fromEntries(members.map(({identity})=>[identity,Object.fromEntries(['wide','portrait'].map(v=>[v,{key:`rig-private/${identity}/${v}.webp`,size:60,sha256:'a'.repeat(64)}]))]));
 const request=(session,path)=>new Request(`https://private.invalid/v1/slots${path}`,{headers:session?{Cookie:`__Host-rig_actor=${session}`}:{}});
 test('one app code selects exactly one enrolled member, and the connector only gets approved canonical reads',async()=>{
