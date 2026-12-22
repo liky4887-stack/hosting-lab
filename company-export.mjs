@@ -2,6 +2,7 @@ import { RIG_DOCTYPES } from './rig-platform.mjs';
 import { SYNC_DOCTYPES } from './erp.mjs';
 import { unifiedList } from './mariadb-bot.mjs';
 import { boundTenant, statelessRuntime } from './stateless-runtime.mjs';
+import { privateCollection } from './rig-private-coverage.mjs';
 
 const SOURCES = [
   ...SYNC_DOCTYPES.map((d) => ({ doctype: d.doctype, collection: d.collection })),
@@ -18,6 +19,7 @@ export async function buildCompanyCsv(cid) {
   boundTenant(cid);
   const out = [];
   for (const src of SOURCES) {
+    if (privateCollection(src.collection)) continue;
     const { rows } = await unifiedList(src.collection, { tenant: cid, limit: 200000, offset: 0 });
     const cols = new Set(['doctype', 'collection', 'id']);
     for (const r of rows) for (const k of Object.keys(r)) cols.add(k);

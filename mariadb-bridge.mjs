@@ -3,6 +3,7 @@ import { DB_STORES, routeStore } from './shard-format.mjs';
 import { insertShardRecord, isShardConfigured, loadShardData } from './pool-db.mjs';
 import { withSource, listSourceIds, getSource } from './mariadb-sources.mjs';
 import { boundTenant, statelessRuntime } from './stateless-runtime.mjs';
+import { transferStageRow, removeExactStagedPayload } from './stage-row-transfer.mjs';
 
 const TENANT = process.env.BRIDGE_TENANT || 'fiaid';
 const GENERATION = 1;
@@ -65,10 +66,10 @@ export async function countSupabaseCollection(collection, tenant = TENANT) {
 export async function pushSource(sourceId, { tenant = null, wipe = false, dryRun = false, batchSize = 200 } = {}) {
   tenant ??= statelessRuntime()?.tenant ?? null;
   if (tenant) boundTenant(tenant);
-  if (statelessRuntime() && wipe && !dryRun) throw new Error('Cleanup requires the per-row acknowledgement release.');
   if (!getSource(sourceId)) throw new Error('unknown source: ' + sourceId);
   await ensureStageTable(sourceId);
-  const result = { source: sourceId, pushed: 0, failed: 0, skipped: 0, collections: {}, tenants: {}, wiped: false, dryRun };
+  const result = { source: sourceId, pushed: 0, failed: 0, skipped: 0, collections: {}, tenants: {}, wiped: false, dryRun,
+    purged: 0, retainedChanged: 0, cleanupFailed: 0 };
 
   const whereTenant = tenant ? ' AND collection LIKE ?' : '';
   const tenantParam = tenant ? [tenant + ':%'] : [];
@@ -89,6 +90,7 @@ export async function pushSource(sourceId, { tenant = null, wipe = false, dryRun
       lastId = row.id;
       let parsed;
       try { parsed = JSON.parse(row.doc); } catch { result.failed++; continue; }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { result.failed++; continue; }
       let rowTenant = TENANT;
       let realCollection = row.collection;
       const idx = String(row.collection).indexOf(':');
@@ -103,21 +105,21 @@ export async function pushSource(sourceId, { tenant = null, wipe = false, dryRun
         result.tenants[rowTenant] = (result.tenants[rowTenant] || 0) + 1;
         continue;
       }
-      try {
-        await insertShardRecord(n, rowTenant, GENERATION, realCollection, doc);
-        result.pushed++;
-        result.collections[realCollection] = (result.collections[realCollection] || 0) + 1;
-        result.tenants[rowTenant] = (result.tenants[rowTenant] || 0) + 1;
-      } catch { result.failed++; }
+      const outcome = await transferStageRow(row, {
+        copy: () => insertShardRecord(n, rowTenant, GENERATION, realCollection, doc, { verify: wipe }),
+        removeIfUnchanged: (collection, id, originalDoc) => withSource(sourceId,
+          conn => removeExactStagedPayload(conn, collection, id, originalDoc)),
+        purge: wipe,
+        dryRun,
+      });
+      if (!outcome.copied) { result.failed++; continue; }
+      result.pushed++;
+      result.collections[realCollection] = (result.collections[realCollection] || 0) + 1;
+      result.tenants[rowTenant] = (result.tenants[rowTenant] || 0) + 1;
+      if (outcome.cleanup === 'deleted') result.purged++;
+      if (outcome.cleanup === 'changed_or_already_removed') result.retainedChanged++;
+      if (outcome.cleanup === 'failed') result.cleanupFailed++;
     }
-  }
-  if (!dryRun && wipe && result.failed === 0 && result.skipped === 0) {
-    await withSource(sourceId, async (conn) => {
-      if (tenant) await conn.query('DELETE FROM stage_docs WHERE collection LIKE ?', [tenant + ':%']);
-      else await conn.query('TRUNCATE TABLE stage_docs');
-      try { await conn.query('OPTIMIZE TABLE stage_docs'); } catch {}
-    });
-    result.wiped = true;
   }
   return result;
 }

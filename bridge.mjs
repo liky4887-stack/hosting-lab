@@ -12,6 +12,7 @@ import { verifyApiKey } from './api-keys.mjs';
 import { startBot } from './mariadb-bot.mjs';
 import { DB_STORES } from './shard-format.mjs';
 import { isShardConfigured, loadShardData } from './pool-db.mjs';
+import { privateCollection } from './rig-private-coverage.mjs';
 
 const TENANT = process.env.BRIDGE_TENANT || 'fiaid';
 const PROXY_PREFIXES = (process.env.BRIDGE_PROXY_PREFIXES || '/rig-platform,/assets/rig_platform,/api/method/rig_platform.,/api/method/frappe.,/api/resource/,/files/,/private/files/,/socket.io/')
@@ -132,6 +133,8 @@ export async function handleBridge(req, res, url, ctx) {
   if (statelessRuntime()) {
     if (!url.pathname.startsWith('/api/bridge/')) return false;
     if (!ctx?.owner) return json(res, 401, { error: 'owner session required' });
+    if (['/api/bridge/unified/put', '/api/bridge/unified/delete', '/api/bridge/mariadb/ingest'].includes(url.pathname))
+      return json(res, 409, { error: 'direct destination mutation is disabled; use an approved canonical ERP workflow' });
     if (url.pathname.toLowerCase() === '/api/bridge/collection/erp_link') return json(res, 404, { error: 'not found' });
     for (const key of ['cid', 'tenant']) {
       const id = url.searchParams.get(key);
@@ -261,6 +264,7 @@ export async function handleBridge(req, res, url, ctx) {
   const m = p.match(/^\/api\/bridge\/collection\/([a-zA-Z0-9_]+)$/);
   if (m && req.method === 'GET') {
     const name = m[1];
+    if (privateCollection(name) && !ctx?.owner) return plain(res, 404, 'not found');
     if (!/^[a-zA-Z0-9_]+$/.test(name)) return plain(res, 400, 'bad collection');
     const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || 100)));
     const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
@@ -271,7 +275,7 @@ export async function handleBridge(req, res, url, ctx) {
     if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
     const link = await getErpLink(TENANT);
     if (!link?.site_url) return json(res, 400, { error: 'erp_link not configured' });
-    const result = await syncErp(TENANT, link);
+    const result = await syncErp(TENANT, link, { useMariaDb: Boolean(statelessRuntime()) });
     return json(res, 200, { tenant: TENANT, result, synced: await countSynced(TENANT) });
   }
 

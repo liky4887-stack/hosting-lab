@@ -202,11 +202,16 @@ export async function saveShardData(n, cid, generation, data) {
   }
 }
 
-export async function insertShardRecord(n, cid, generation, collection, doc) {
+export async function insertShardRecord(n, cid, generation, collection, doc, { verify = false } = {}) {
   const pool = pgPool(cid, n);
   await ensure(cid, n);
   const { id, ...rest } = doc;
-  await pool.query('INSERT INTO store_' + n + '.records (tenant, generation, collection, id, data) VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT (tenant, generation, collection, id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()', [cid, generation, collection, id, JSON.stringify(rest)]);
+  const payload = JSON.stringify(rest);
+  await pool.query('INSERT INTO store_' + n + '.records (tenant, generation, collection, id, data) VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT (tenant, generation, collection, id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()', [cid, generation, collection, id, payload]);
+  if (verify) {
+    const { rows } = await pool.query('SELECT (data = $5::jsonb) AS matches FROM store_' + n + '.records WHERE tenant=$1 AND generation=$2 AND collection=$3 AND id=$4', [cid, generation, collection, id, payload]);
+    if (rows.length !== 1 || rows[0].matches !== true) throw new Error('Destination readback does not match the staged row.');
+  }
 }
 
 export async function shardStamp(n, cid, generation) {

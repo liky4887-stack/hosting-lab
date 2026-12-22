@@ -102,6 +102,8 @@ test('cold boot uses manifest only, rejects other tenants and protects collectio
     assert.equal((await go('/api/bridge/collection/erp_link', { headers })).status, 404);
     assert.equal((await go('/api/bridge/rig/status?tenant=other', { headers })).status, 404);
     assert.equal((await go('/api/resource/Rig', { headers })).status, 404);
+    for (const p of ['/api/bridge/unified/put','/api/bridge/unified/delete','/api/bridge/mariadb/ingest'])
+      assert.equal((await go(p, { headers, method:'POST' })).status, 409);
     assert.equal((await go('/companies/' + tenant + '/erp/link', { headers, method: 'POST' })).status, 409);
     assert.equal((await go('/api/bridge/company/storage', { headers, method: 'POST' })).status, 409);
   } finally { p.kill(); await exited; }
