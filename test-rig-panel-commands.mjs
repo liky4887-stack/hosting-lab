@@ -6,7 +6,7 @@ const fixture=(point='p08')=>({actorSession,slot:1,point,requestId,payload:{inpu
 function setup(extra={}){
  const trace=[];
  const wrap=(id,callback)=>(...args)=>{trace.push(id);return callback(...args);};
- const deps={tenant,verifyActor:wrap('actor',()=>({tenant,identity:'fixture-person'})),getApprovedSlot:wrap('slot',()=>({tenant,rig,slot:1})),
+ const deps={tenant,verifyActor:wrap('actor',()=>({tenant,identity:'fixture-person',points:Object.keys(rigPanelCommands)})),getApprovedSlot:wrap('slot',()=>({tenant,rig,slot:1,points:Object.keys(rigPanelCommands)})),
  authorizeAndValidate:wrap('authorize',(_c,p)=>({approved:true,nativeInput:p})),claim:wrap('claim',()=>({status:'claimed_new'})),
  getCanonicalIfPreviouslyCommitted:wrap('recover',({doctype})=>({doctype,name:doctype==='Rig'?rig:name,rig})),executeNativeOnce:wrap('execute',({doctype})=>({doctype,name:doctype==='Rig'?rig:name,rig})),
  saveCanonicalReceipt:wrap('receipt',()=>{}),readCanonicalAsActor:wrap('read',({doctype,subsection})=>({doctype,name:doctype==='Rig'?rig:name,rig,...(subsection?{[subsection]:[]}:{} )})),
@@ -30,4 +30,11 @@ test('denials and unclear native results never stage or claim success',async()=>
 test('resumes from exact canonical receipt without replay and keeps broken downstream proof pending',async()=>{
  const {run,trace}=setup({claim:()=>({status:'recover_existing'}),inspectPipeline:()=>({record:name,stageAcknowledged:false,supabaseMatched:true,redis:'not_used',github:'approved_fields_matched'})});
  assert.deepEqual(await run(fixture()),{status:'pipeline_pending',record:name});assert(trace.includes('recover'));assert(!trace.includes('execute'));
+});
+
+test('actor and exact slot must both permit the requested point before native authorization',async()=>{
+ const noActor=setup({verifyActor:()=>({tenant,identity:'fixture-person',points:['p09']})});
+ assert.equal((await noActor.run(fixture())).status,'not_authorized');assert(!noActor.trace.includes('slot'));
+ const noSlot=setup({getApprovedSlot:()=>({tenant,rig,slot:1,points:['p09']})});
+ assert.equal((await noSlot.run(fixture())).status,'slot_not_approved');assert(!noSlot.trace.includes('authorize'));
 });

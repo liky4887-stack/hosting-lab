@@ -29,3 +29,9 @@ All rows require a verified, individually authenticated ERP identity through Hos
 | p21 | Rate tiers | Rate Tier; pricing/admin permission and finance visibility. |
 
 For each row, fixture checks cover authorization, correct native operation selection, canonical ID readback before staging, and separate downstream verification. Live verification remains pending for every row. A single final approved live test record checks one safe representative path; it does not prove the other 20. Use isolated authorized fixtures for all 21 if needed. A wider live test would need a separate explicit scope and cleanup plan. Retain the native authority for accounting, stock, attachments, audit and permissions, and leave production untouched if any step cannot be proven.
+
+## Unmounted service components
+
+`rig-slot-bindings.mjs` validates a tenant-owned, operator-approved slot manifest. Only exact stated slots and record keys exist. Daily Report child points share the explicitly mapped parent report. Separate rig-bound records cannot repeat across rigs; explicitly assigned catalogs can. The module does not obtain approval, validate live record ownership, invent a binding, or authenticate an actor. The existing reader enforces canonical and relation checks after the map is consulted.
+
+`scoped-rig-command-transport.mjs` accepts only fixed slot and point routes via a private, authenticated transport identity. That transport check must come from the infrastructure, not a browser-controlled header. This is not mounted on the public dashboard. It only forwards a bounded command envelope to the actor-scoped coordinator and only returns an allowlisted status, never upstream ERP details. Until the production identity, adapter and storage implementations exist and receive approval, the Worker must not expose this as a working write route.
