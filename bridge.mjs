@@ -11,6 +11,7 @@ import { verifyApiKey } from './api-keys.mjs';
 import { startBot } from './mariadb-bot.mjs';
 import { DB_STORES } from './shard-format.mjs';
 import { isShardConfigured, loadShardData } from './pool-db.mjs';
+import { privateCollection } from './rig-private-coverage.mjs';
 
 const TENANT = process.env.BRIDGE_TENANT || 'fiaid';
 const PROXY_PREFIXES = (process.env.BRIDGE_PROXY_PREFIXES || '/rig-platform,/assets/rig_platform,/api/method/rig_platform.,/api/method/frappe.,/api/resource/,/files/,/private/files/,/socket.io/')
@@ -250,6 +251,7 @@ export async function handleBridge(req, res, url, ctx) {
   const m = p.match(/^\/api\/bridge\/collection\/([a-zA-Z0-9_]+)$/);
   if (m && req.method === 'GET') {
     const name = m[1];
+    if (privateCollection(name) && !ctx?.owner) return plain(res, 404, 'not found');
     if (!/^[a-zA-Z0-9_]+$/.test(name)) return plain(res, 400, 'bad collection');
     const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || 100)));
     const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
