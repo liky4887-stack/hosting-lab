@@ -5,29 +5,8 @@ import { insertShardRecord, isShardConfigured } from './pool-db.mjs';
 import { listSourceIds } from './mariadb-sources.mjs';
 import { unifiedPut, unifiedList } from './mariadb-bot.mjs';
 
-export const RIG_DOCTYPES = [
-  { doctype: 'Automation Report', collection: 'rig_automation_report' },
-  { doctype: 'Code Class', collection: 'rig_code_class' },
-  { doctype: 'Controlled Document', collection: 'rig_controlled_document' },
-  { doctype: 'Copilot Proposal', collection: 'rig_copilot_proposal' },
-  { doctype: 'Crew Certificate', collection: 'rig_crew_certificate' },
-  { doctype: 'Crew Member', collection: 'rig_crew_member' },
-  { doctype: 'Daily Report', collection: 'rig_daily_report' },
-  // child tables removed: Daily Report Activity, Daily Report Crew (fetched via parent Daily Report)  
-  { doctype: 'HSE Incident', collection: 'rig_hse_incident' },
-  { doctype: 'IADC Code', collection: 'rig_iadc_code' },
-  { doctype: 'Maintenance Rule', collection: 'rig_maintenance_rule' },
-  { doctype: 'Rate Tier', collection: 'rig_rate_tier' },
-  { doctype: 'Repair Log', collection: 'rig_repair_log' },
-  { doctype: 'Rig', collection: 'rig_rig' },
-  { doctype: 'Rig Hours Entry', collection: 'rig_rig_hours_entry' },
-  { doctype: 'Rig Maintenance Order', collection: 'rig_rig_maintenance_order' },
-  { doctype: 'Rig Maintenance Reversal', collection: 'rig_rig_maintenance_reversal' },
-  { doctype: 'Rig Meter Reading', collection: 'rig_rig_meter_reading' },
-  { doctype: 'Rig Status Change', collection: 'rig_rig_status_change' },
-  { doctype: 'Spare Part', collection: 'rig_spare_part' },
-  { doctype: 'WITSML Curve Map', collection: 'rig_witsml_curve_map' },
-];
+import { RIG_DOCTYPES } from './rig-doctypes.mjs';
+export { RIG_DOCTYPES } from './rig-doctypes.mjs';
 
 async function putDoc(cid, collection, doc, useMariaDb) {
   if (useMariaDb && listSourceIds().length) {
