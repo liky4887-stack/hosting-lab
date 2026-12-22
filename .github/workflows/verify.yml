@@ -101,7 +101,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - run: node --test test-rig-private-coverage.mjs test-scoped-rig-panels.mjs test-rig-panel-commands.mjs test-scoped-rig-command-transport.mjs test-rig-slot-bindings.mjs test-rig-frappe-actor.mjs test-rig-frappe-read.mjs test-rig-member-views.mjs test-rig-individual-read-service.mjs test-rig-personal-code.mjs
+      - run: node --test test-rig-private-coverage.mjs test-scoped-rig-panels.mjs test-rig-panel-commands.mjs test-scoped-rig-command-transport.mjs test-rig-slot-bindings.mjs test-rig-frappe-actor.mjs test-rig-frappe-read.mjs test-rig-member-views.mjs test-rig-individual-read-service.mjs test-rig-personal-code.mjs test-rig-app-code-read-service.mjs
   erp-replacement-preflight:
     runs-on: ubuntu-latest
     timeout-minutes: 5

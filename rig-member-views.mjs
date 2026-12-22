@@ -51,6 +51,7 @@ export function createRigMemberViewResolver({tenant,slots,members,artwork}={}){
  }
  const grantMap=actor=>actor?.tenant===tenant&&name(actor.identity)&&Array.isArray(actor.points)?memberByName.get(actor.identity):null;
  return Object.freeze({
+  isApprovedMember:({tenant:requested,identity}={})=>requested===tenant&&memberByName.has(identity),
   readApprovedPoints:({tenant:requested,identity}={})=>{
    const granted=requested===tenant&&memberByName.get(identity);
    return granted?[...new Set([...granted.values()].flatMap(g=>g.points))].sort():[];

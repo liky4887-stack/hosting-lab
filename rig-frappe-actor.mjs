@@ -6,7 +6,7 @@ const sessionPattern=/^[A-Za-z0-9_-]{32,512}$/;
 const bearerPattern=/^[A-Za-z0-9._~+/-]{8,2048}={0,2}$/;
 const tenantId=/^[a-z][a-z0-9-]{1,39}$/;
 const nativeName=s=>typeof s==='string'&&s.length>0&&s.length<=140&&s===s.trim()&&!/[\u0000-\u001f\u007f]/.test(s);
-async function smallJson(response,limit=16384){
+export async function smallFrappeJson(response,limit=16384){
  if(!response.body||Number(response.headers.get('Content-Length'))>limit)throw new Error('Invalid response body');
  const reader=response.body.getReader();const bytes=new Uint8Array(limit);let length=0;
  try {
@@ -14,6 +14,15 @@ async function smallJson(response,limit=16384){
  }finally{reader.releaseLock();}
  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,length)));
 }
+
+export function projectExactRigFrappeDocument(scope,row,doctype,name){
+ if(!row||row.doctype!==doctype||row.name!==name)return null;
+ const scalar=v=>(typeof v==='string'||typeof v==='boolean'||(typeof v==='number'&&Number.isFinite(v)))&&String(v).length<=1500;
+ const project=entry=>Object.fromEntries(scope.fields.filter(k=>entry&&Object.hasOwn(entry,k)&&scalar(entry[k])).map(k=>[k,entry[k]]));
+ return {...(scope.child?{[scope.child]:Array.isArray(row[scope.child])?row[scope.child].slice(0,6).map(project):[]}:project(row)),
+  doctype,name,...(scope.relation==='rig'&&nativeName(row.rig)?{rig:row.rig}:{})};
+}
+
 export function createFrappePanelAccess({tenant,origin,readSession,readApprovedPoints,request=fetch,now=Date.now}={}){
  const site=new URL(origin);
  if(!tenantId.test(tenant??'')||site.protocol!=='https:'||site.username||site.password||site.port||site.pathname!=='/'||site.search||site.hash||
@@ -26,7 +35,7 @@ export function createFrappePanelAccess({tenant,origin,readSession,readApprovedP
  const nativeGet=async (url,session,limit)=>{
   const response=await request(url,{method:'GET',headers:{Accept:'application/json',Authorization:`Bearer ${session.individualAccessToken}`},redirect:'error',signal:AbortSignal.timeout(4500)});
   if(!response.ok||response.redirected||!/^application\/json(?:\s*;|$)/i.test(response.headers.get('Content-Type')??''))return null;
-  return smallJson(response,limit);
+  return smallFrappeJson(response,limit);
  };
  const verifyActor=async opaqueSession=>{
   if(typeof opaqueSession!=='string'||!sessionPattern.test(opaqueSession))return null;
@@ -53,10 +62,7 @@ export function createFrappePanelAccess({tenant,origin,readSession,readApprovedP
    const url=new URL(`/api/resource/${encodeURIComponent(doctype)}/${encodeURIComponent(name)}`,site);
    const row=(await nativeGet(url,session,262144))?.data;
    if(!row||row.doctype!==doctype||row.name!==name||session.expiresAt<=now())return null;
-   const scalar=v=>(typeof v==='string'||typeof v==='boolean'||(typeof v==='number'&&Number.isFinite(v)))&&String(v).length<=1500;
-   const project=entry=>Object.fromEntries(scope.fields.filter(k=>entry&&Object.hasOwn(entry,k)&&scalar(entry[k])).map(k=>[k,entry[k]]));
-   return {...(scope.child?{[scope.child]:Array.isArray(row[scope.child])?row[scope.child].slice(0,6).map(project):[]}:project(row)),
-    doctype,name,...(scope.relation==='rig'&&nativeName(row.rig)?{rig:row.rig}:{})};
+   return projectExactRigFrappeDocument(scope,row,doctype,name);
   }catch{return null;}
  };
  return Object.freeze({verifyActor,readExactAsActor});
