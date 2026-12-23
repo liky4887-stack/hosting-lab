@@ -13,7 +13,7 @@ export function configuredNativeRigProjects(value,rigs){
  if(typeof value!=='string'||value.length>12000)return null;
  try{
   const entries=JSON.parse(value);
-  if(!Array.isArray(entries)||!entries.length||entries.length>64)return null;
+  if(!Array.isArray(entries)||!entries.length||entries.length>LIMIT)return null;
   const result=new Map();
   for(const x of entries){
    if(!x||Object.keys(x).length!==2||!identifier(x.project)||!rigs.has(x.rig)||result.has(x.project))return null;
@@ -26,10 +26,10 @@ export function createHostingRigWorkspaceReader({tenant,erpOrigin,exactNames,pro
  const site=new URL(erpOrigin);
  if(site.protocol!=='https:'||site.href!==site.origin+'/'||site.port||!/^[a-z][a-z0-9-]{1,39}$/.test(tenant??'')||!Array.isArray(exactNames)||exactNames.length!==12||new Set(exactNames).size!==12||!exactNames.every(rig)||typeof getErpLink!=='function')throw Error('Workspace scope is not configured');
  const rigs=new Set(exactNames),projects=configuredNativeRigProjects(projectScope,rigs);
- const read=async(auth,doctype,fields,filter,order)=>{
+ const read=async(auth,signal,doctype,fields,filter,order)=>{
   const url=new URL('/api/resource/'+encodeURIComponent(doctype),site);
   url.search=new URLSearchParams({fields:JSON.stringify(fields),filters:JSON.stringify([filter]),order_by:order,limit_page_length:String(LIMIT)}).toString();
-  const r=await request(url,{method:'GET',headers:{Accept:'application/json',Authorization:auth},redirect:'error',signal:AbortSignal.timeout(5000)});
+  const r=await request(url,{method:'GET',headers:{Accept:'application/json',Authorization:auth},redirect:'error',signal});
   if(!r.ok||r.redirected||!/^application\/json(?:\s*;|$)/i.test(r.headers.get('Content-Type')??''))throw Error('Native list unavailable');
   const records=(await smallFrappeJson(r,32768))?.data;
   if(!Array.isArray(records)||records.length>LIMIT)throw Error('Invalid native list');
@@ -48,14 +48,20 @@ export function createHostingRigWorkspaceReader({tenant,erpOrigin,exactNames,pro
   let auth;
   try{const l=await getErpLink(tenant);if(l?.site_url?.replace(/\/$/,'')!==site.origin||!credential(l?.api_key)||!credential(l?.api_secret))throw Error();auth=`token ${l.api_key}:${l.api_secret}`;}
   catch{return reply(keys.map(k=>view(k,'unavailable')));}
+  const signal=AbortSignal.timeout(5200);
   if(role==='safety-director')return reply(await Promise.all([
-   list('incidents',async()=>(await read(auth,'HSE Incident',['rig','incident_kind','incident_status','incident_date'],['rig','in',[...rigs]],'incident_date desc')).map(x=>({title:text(x.incident_kind,100),detail:`${scope(rigs,x.rig)} · ${text(x.incident_status,80)}`,date:date(x.incident_date)}))),
-   list('certificates',async()=>(await read(auth,'Crew Certificate',['rig','certificate_kind','expiry_date'],['rig','in',[...rigs]],'expiry_date asc')).map(x=>({title:text(x.certificate_kind,100),detail:scope(rigs,x.rig),...(x.expiry_date?{date:date(x.expiry_date)}:{})}))),
+   list('incidents',async()=>(await read(auth,signal,'HSE Incident',['rig','incident_kind','incident_status','incident_date'],['rig','in',[...rigs]],'incident_date desc')).map(x=>({title:text(x.incident_kind,100),detail:`${scope(rigs,x.rig)} · ${text(x.incident_status,80)}`,date:date(x.incident_date)}))),
+   list('certificates',async()=>(await read(auth,signal,'Crew Certificate',['rig','certificate_kind','expiry_date'],['rig','in',[...rigs]],'expiry_date asc')).map(x=>({title:text(x.certificate_kind,100),detail:scope(rigs,x.rig),...(x.expiry_date?{date:date(x.expiry_date)}:{})}))),
   ]));
   const projectNames=[...projects.keys()];
-  return reply(await Promise.all([
-   list('tasks',async()=>(await read(auth,'Task',['subject','status','project'],['project','in',projectNames],'modified desc')).map(x=>({title:text(x.subject,140),detail:`${projects.get(scope(projects,x.project))} · ${text(x.status,80)}`}))),
-   list('projects',async()=>(await read(auth,'Project',['name','project_name','status'],['name','in',projectNames],'modified desc')).map(x=>({title:text(x.project_name,140),detail:`${projects.get(scope(projects,x.name))} · ${text(x.status,80)}`}))),
-  ]));
+  // Revalidate the actual native Project records before asking for related Tasks.
+  // A missing, denied or misbound parent is unavailable, not an empty task list.
+  try{
+   const present=await read(auth,signal,'Project',['name','project_name','status'],['name','in',projectNames],'modified desc');
+   if(present.length!==projects.size||new Set(present.map(x=>x.name)).size!==projects.size)throw Error('Scoped native Project is missing');
+   const rows=present.map(x=>({title:text(x.project_name,140),detail:`${projects.get(scope(projects,x.name))} · ${text(x.status,80)}`}));
+   const tasks=await list('tasks',async()=>(await read(auth,signal,'Task',['subject','status','project'],['project','in',projectNames],'modified desc')).map(x=>({title:text(x.subject,140),detail:`${projects.get(scope(projects,x.project))} · ${text(x.status,80)}`})));
+   return reply([tasks,view('projects','ready',rows)]);
+  }catch{return reply(keys.map(k=>view(k,'unavailable')));}
  };
 }

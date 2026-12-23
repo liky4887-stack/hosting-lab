@@ -20,7 +20,7 @@ test('local workerd: named ingress, SQLite auth storage, first-use issued code, 
   const backendInput=join(tmp,'backend-input.mjs');await writeFile(backendInput,`import {createRigPrivateOriginHandler} from ${JSON.stringify(resolve('rig-private-origin-http.mjs'))};import {createHostingRigIdentityBroker} from ${JSON.stringify(resolve('rig-hosting-exact-read.mjs'))};import {createHostingRigWorkspaceReader} from ${JSON.stringify(resolve('rig-hosting-workspace-read.mjs'))};
     const tenant=${JSON.stringify(tenant)},erpOrigin='https://erp-fixture.invalid',name=${JSON.stringify(name)},getErpLink=()=>({site_url:erpOrigin,api_key:'fixture-erp-key',api_secret:'fixture-erp-secret'});
     const broker=createHostingRigIdentityBroker({tenant,erpOrigin,exactNames:[name],getErpLink,request:()=>Response.json({data:{doctype:'Rig',name,rig_name:'Fixture Rig only',hidden:'No leak'}})});
-    const reader=createHostingRigWorkspaceReader({tenant,erpOrigin,getErpLink,exactNames:Array.from({length:12},(_,i)=>'Rig '+String(i+1).padStart(2,'0')),projectScope:JSON.stringify([{project:'PROJ-FIXTURE',rig:'Rig 03'}]),request:u=>Response.json({data:u.pathname.endsWith('/Task')?[{subject:'Fixture operational task',status:'Open',project:'PROJ-FIXTURE',completed_by:'No leak'}]:[]})});
+    const reader=createHostingRigWorkspaceReader({tenant,erpOrigin,getErpLink,exactNames:Array.from({length:12},(_,i)=>'Rig '+String(i+1).padStart(2,'0')),projectScope:JSON.stringify([{project:'PROJ-FIXTURE',rig:'Rig 03'}]),request:u=>Response.json({data:u.pathname.endsWith('/Task')?[{subject:'Fixture operational task',status:'Open',project:'PROJ-FIXTURE',completed_by:'No leak'}]:u.pathname.endsWith('/Project')?[{name:'PROJ-FIXTURE',project_name:'Fixture operational project',status:'Open'}]:[]})});
     export default {fetch:createRigPrivateOriginHandler({broker:{readExact:q=>q?.point==='workspace-v1'?reader(q):broker.readExact(q)},origin:${JSON.stringify(backend)},key:${JSON.stringify(transportKey)}})};
   `);
   const frontPath=join(tmp,'front-input.mjs');await writeFile(frontPath,`import {records} from ${JSON.stringify(frontend)}; export default {fetch:records};`);
@@ -54,7 +54,7 @@ test('local workerd: named ingress, SQLite auth storage, first-use issued code, 
   const managerCookie=work.headers.get('Set-Cookie').split(';')[0];
   const roleView=await (await mf.getWorker('role-harness')).fetch('http://fixture.invalid',{headers:{Cookie:managerCookie}});
   assert.equal(roleView.status,200);const body=await roleView.json();assert.deepEqual(body.slots,[]);
-  assert.deepEqual(body.workspace,{version:1,role:'operation-manager',views:[{key:'tasks',state:'ready',rows:[{title:'Fixture operational task',detail:'Rig 03 · Open'}]},{key:'projects',state:'empty',rows:[]}]});
+  assert.deepEqual(body.workspace,{version:1,role:'operation-manager',views:[{key:'tasks',state:'ready',rows:[{title:'Fixture operational task',detail:'Rig 03 · Open'}]},{key:'projects',state:'ready',rows:[{title:'Fixture operational project',detail:'Rig 03 · Open'}]}]});
   assert.equal((await call('/slots/1/panels/p01',managerCookie)).status,404);
   const existingAgain=await call('',cookie);assert.equal(existingAgain.status,200);assert.deepEqual((await existingAgain.json()).slots,[1]);
   for(const [issued,expected,state] of [[director,'safety-director','empty'],[officer,'safety-officer','unassigned']]){

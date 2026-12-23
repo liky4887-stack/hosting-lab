@@ -30,9 +30,11 @@ test('native 001 stays disconnected without a curated project binding; valid bin
   const isTask=u.pathname.endsWith('/Task');const field=isTask?'project':'name';
   assert.deepEqual(JSON.parse(u.searchParams.get('filters')),[[field,'in',['PROJ-009']]]);
   if(isTask)return canned([{project:'PROJ-009',subject:'Fixture task',status:'Open',completed_by:'Do not return'}]);
-  return canned([]);
+  return canned([{name:'PROJ-009',project_name:'Fixture project',status:'Open'}]);
  }});
- assert.deepEqual((await read(query(ops))).views,[{key:'tasks',state:'ready',rows:[{title:'Fixture task',detail:'Rig 09 · Open'}]},{key:'projects',state:'empty',rows:[]}]);
+ assert.deepEqual((await read(query(ops))).views,[{key:'tasks',state:'ready',rows:[{title:'Fixture task',detail:'Rig 09 · Open'}]},{key:'projects',state:'ready',rows:[{title:'Fixture project',detail:'Rig 09 · Open'}]}]);
+ const noParent=createHostingRigWorkspaceReader({...config,projectScope:JSON.stringify([{project:'PROJ-009',rig:'Rig 09'}]),request:u=>{assert.ok(u.pathname.endsWith('/Project'));return canned([]);}});
+ assert.deepEqual((await noParent(query(ops))).views.map(v=>v.state),['unavailable','unavailable']);
 });
 test('a denied native request or a wrong rig never looks like empty; a missing transport credential is non-disclosing',async()=>{
  const read=createHostingRigWorkspaceReader({...config,request:u=>u.pathname.includes('Incident')?Response.json({}, {status:403}):canned([{rig:'Rig 13',certificate_kind:'Outside'}])});
