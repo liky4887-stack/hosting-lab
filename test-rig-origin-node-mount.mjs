@@ -29,15 +29,18 @@ test('Node ingress projects exactly the approved identity and fails closed on wr
   assert.equal(mount.diagnostics().counts.completed,1);
   assert.equal(disabled.diagnostics().config,'disabled');
   assert.equal(make({...env,RIG_PRIVATE_ORIGIN_KEY:'bad'}).diagnostics().config,'transport_key_or_origin_invalid');
+  assert.equal(make({...env,RIG_PRIVATE_RIG_NAMES:''}).diagnostics().config,'allowlist_missing');
+  for(const bad of ['Rig 01,Rig 02,Rig 03','uri:Fixture%20Rig%201,Fixture%20Rig%201,Fixture%20Rig%203','uri:Fixture%20Rig%201,Fixture%20Rig%202,Fixture%zzRig%203','uri:Fixture%20Rig%201,Fixture%20Rig%202,Other%2FPath','uri:Fixture%20Rig%201,Fixture%20Rig%202','uri:Fixture%20Rig%201,Fixture%20Rig%202,Fixture%20Rig%203,Fixture%20Rig%204'])assert.equal(make({...env,RIG_PRIVATE_RIG_NAMES:bad}).diagnostics().config,'allowlist_invalid');
+  for(const origin of ['http://host.fixture.invalid','https://host.fixture.invalid/path','https://host.fixture.invalid/?query=1','https://host.fixture.invalid/#fragment','https://user@host.fixture.invalid'])assert.equal(createRigProtectedNodeMount({env,publicOrigin:origin}).diagnostics().config,'public_origin_invalid');
  }finally{server.closeAllConnections();server.close();}
 });
 
 test('Private diagnostics distinguish fixed failure stages without changing public denial',async()=>{
  const key=randomBytes(32).toString('base64url'), tenant='fixture-tenant', name='Fixture Rig 1', erpOrigin='https://erp.fixture.invalid';
- const env={RIG_PRIVATE_ORIGIN_ENABLE:'1',RIG_PRIVATE_RIG_NAMES:JSON.stringify([name,'Fixture Rig 2','Fixture Rig 3']),RIG_PRIVATE_TENANT:tenant,RIG_PRIVATE_ERP_ORIGIN:erpOrigin,RIG_PRIVATE_ORIGIN_KEY:key};
+ const env={RIG_PRIVATE_ORIGIN_ENABLE:'1',RIG_PRIVATE_RIG_NAMES:'uri:'+ [name,'Fixture Rig 2','Fixture Rig 3'].map(encodeURIComponent).join(','),RIG_PRIVATE_TENANT:tenant,RIG_PRIVATE_ERP_ORIGIN:erpOrigin,RIG_PRIVATE_ORIGIN_KEY:key};
  let link={site_url:erpOrigin,api_key:'fixture-api-key',api_secret:'fixture-api-secret'};
  let upstream = () => new Response('private provider detail',{status:403});
- const mount=createRigProtectedNodeMount({env,publicOrigin:'https://host.fixture.invalid',getErpLink:async()=>link,request:async()=>upstream()});
+ const mount=createRigProtectedNodeMount({env,publicOrigin:'https://host.fixture.invalid/',getErpLink:async()=>link,request:async()=>upstream()});
  const server=http.createServer(mount);server.listen(0,'127.0.0.1');await once(server,'listening');
  const send=(auth,q={tenant,point:'p01',doctype:'Rig',name})=>fetch('http://127.0.0.1:'+server.address().port+rigIdentityPath,{method:'POST',headers:{'content-type':'application/json',...(auth?{authorization:auth}:{})},body:JSON.stringify(q),redirect:'manual'});
  const denied=async response=>{assert.equal(response.status,404);assert.equal(response.headers.get('cache-control'),'private, no-store');assert.deepEqual(await response.json(),{error:'not_found'});};
@@ -54,7 +57,7 @@ test('Private diagnostics distinguish fixed failure stages without changing publ
   upstream=()=>Response.json({data:{doctype:'Rig',name,rig_name:'Allowed fixture',notes:'not projected'}});
   assert.deepEqual(await (await send(allowed)).json(),{doctype:'Rig',name,rig_name:'Allowed fixture'});
   const snapshot=mount.diagnostics();
-  assert.equal(snapshot.config,'ready');assert.equal(snapshot.schema,1);
+  assert.equal(snapshot.config,'ready');assert.equal(snapshot.schema,2);
   for(const stage of ['header_missing','key_rejected','scope_rejected','link_unavailable','link_origin_mismatch','erp_credential_invalid','erp_access_denied','erp_response_invalid','completed'])assert.equal(snapshot.counts[stage],1,stage);
   assert.equal(snapshot.counts.key_accepted,7);
   const text=JSON.stringify(snapshot);

@@ -5,10 +5,10 @@ import {createRigFrappeServiceReader} from './rig-frappe-service-read.mjs';
 
 const identityPoint='p01';
 const identityType='Rig';
-const canonicalName=value=>typeof value==='string'&&value.length>0&&value.length<=140&&value===value.trim()&&value!=='.'&&value!=='..'&&!/[\\/%\u0000-\u001f\u007f]/.test(value);
+export const validRigIdentityName=value=>typeof value==='string'&&value.length>0&&value.length<=140&&value===value.trim()&&value!=='.'&&value!=='..'&&!/[\\/%\u0000-\u001f\u007f]/.test(value);
 
 export function createHostingRigIdentityBroker({tenant,erpOrigin,exactNames,getErpLink,request,mark=()=>{}}={}){
- if(typeof getErpLink!=='function'||!Array.isArray(exactNames)||exactNames.length<1||exactNames.length>12||!exactNames.every(canonicalName)||new Set(exactNames).size!==exactNames.length)throw new Error('Exact Rig identity broker is not configured.');
+ if(typeof getErpLink!=='function'||!Array.isArray(exactNames)||exactNames.length<1||exactNames.length>12||!exactNames.every(validRigIdentityName)||new Set(exactNames).size!==exactNames.length)throw new Error('Exact Rig identity broker is not configured.');
  const approved=new Set(exactNames);
  const nativeRead=createRigFrappeServiceReader({tenant,origin:erpOrigin,request,mark,readCredential:async()=>{
   const link=await getErpLink(tenant);

@@ -54,7 +54,7 @@ test('current loopback runtime contract', {timeout:75000},async t=>{
  assert.equal((await post('/session/login',{key:'invalid fixture'})).status,401);
  const owner=await login(keys.owner);
  const diag=await call('/diag/db',{headers:{cookie:owner}});assert.equal(diag.status,200);
- assert.deepEqual((await diag.json()).rigOrigin,{schema:1,config:'disabled',counts:{header_missing:0,key_rejected:0,key_accepted:0,scope_rejected:0,link_unavailable:0,link_origin_mismatch:0,erp_credential_invalid:0,erp_access_denied:0,erp_not_found:0,erp_non_success:0,erp_response_invalid:0,erp_request_failed:0,completed:0}});
+ assert.deepEqual((await diag.json()).rigOrigin,{schema:2,config:'disabled',counts:{header_missing:0,key_rejected:0,key_accepted:0,scope_rejected:0,link_unavailable:0,link_origin_mismatch:0,erp_credential_invalid:0,erp_access_denied:0,erp_not_found:0,erp_non_success:0,erp_response_invalid:0,erp_request_failed:0,completed:0}});
  assert.equal((await call('/diag/db')).headers.get('location'),'/session/login');
  assert.deepEqual((await (await call('/diag/db',{headers:{cookie:owner}})).json()).registry,{ok:true,companies:0});
  assert.match(diag.headers.get('cache-control'),/no-store/);
