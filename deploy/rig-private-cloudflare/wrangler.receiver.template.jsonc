@@ -9,10 +9,16 @@
   ],
   "workers_dev": false,
   "preview_urls": false,
+  "keep_vars": true,
   "observability": {
     "enabled": false
   },
   "services": [
+    {
+      "binding": "RIG_PRIVATE_002_ENROLLMENT",
+      "service": "rig-private-auth-registry",
+      "entrypoint": "RigAuthEnrollment"
+    },
     {
       "binding": "RIG_EMPLOYEE_RUNTIME",
       "service": "rig-private-auth-registry",
