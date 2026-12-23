@@ -77,43 +77,85 @@ function isLockError(e) {
       || m.includes('suspended')
       || m.includes('too many connections')
       || m.includes('aborted')
-      || m.includes('denied for user');
+      || m.includes('denied for user')
+      || m.includes('max_updates_per_hour')
+      || m.includes('max_connections_per_hour')
+      || m.includes('max_queries_per_hour')
+      || (m.includes('exceeded') && m.includes('resource'));
+}
+
+function parseSourceMap(raw) {
+  const p = raw && raw.sources ? raw : { sources: raw || {} };
+  return p.sources && typeof p.sources === "object" ? p.sources : {};
 }
 
 export function loadSources({ reload = false } = {}) {
   if (cache && !reload) return cache;
+  const merged = {};
+
+  if (fs.existsSync(CONFIG_PATH)) {
+    try { Object.assign(merged, parseSourceMap(JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")))); } catch {}
+  }
+  if (fs.existsSync(RUNTIME_PATH)) {
+    try { Object.assign(merged, parseSourceMap(JSON.parse(fs.readFileSync(RUNTIME_PATH, "utf8")))); } catch {}
+  }
 
   const envJson = process.env.MARIADB_SOURCES_JSON;
   if (envJson && envJson.trim()) {
-    try { const p = JSON.parse(envJson); cache = p && p.sources ? p : { sources: p || {} }; return cache; } catch {}
+    try { Object.assign(merged, parseSourceMap(JSON.parse(envJson))); } catch {}
   }
-
   const envB64 = process.env.MARIADB_SOURCES_B64;
   if (envB64 && envB64.trim()) {
-    try { const p = JSON.parse(Buffer.from(envB64, 'base64').toString('utf8')); cache = p && p.sources ? p : { sources: p || {} }; return cache; } catch {}
+    try { Object.assign(merged, parseSourceMap(JSON.parse(Buffer.from(envB64, "base64").toString("utf8")))); } catch {}
   }
 
-  if (fs.existsSync(RUNTIME_PATH)) {
-    try { const p = JSON.parse(fs.readFileSync(RUNTIME_PATH, 'utf8')); if (p && p.sources) { cache = p; return cache; } } catch {}
-  }
-
-  if (!fs.existsSync(CONFIG_PATH)) return { sources: {} };
-  const p = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-  cache = p && p.sources ? p : { sources: p || {} };
+  cache = { sources: merged };
   return cache;
 }
 
+export function publicSource(id) {
+  const s = getSource(id);
+  if (!s) return null;
+  return { id, label: s.label };
+}
+
 export function addSources(newSources) {
+  const clean = {};
+  for (const [id, src] of Object.entries(newSources || {})) {
+    if (!/^[a-zA-Z0-9_-]{1,40}$/.test(id)) throw new Error("invalid source id " + id);
+    if (!src || typeof src.host !== "string" || !src.host.trim()) throw new Error("source " + id + " missing host");
+    const port = Number(src.port || 3306);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("source " + id + " invalid port");
+    if (typeof src.user !== "string" || !src.user.trim()) throw new Error("source " + id + " missing user");
+    if (typeof src.database !== "string" || !src.database.trim()) throw new Error("source " + id + " missing database");
+    clean[id] = {
+      label: String(src.label || id),
+      host: src.host.trim(),
+      port,
+      user: src.user.trim(),
+      password: String(src.password || ""),
+      database: src.database.trim(),
+      note: String(src.note || ""),
+      ssl: src.ssl || null
+    };
+  }
+
   const cur = loadSources({ reload: true });
-  const merged = { ...(cur.sources || {}), ...(newSources || {}) };
+  const merged = { ...(cur.sources || {}), ...clean };
   cache = { sources: merged };
+
   try {
+    fs.mkdirSync(path.dirname(RUNTIME_PATH), { recursive: true });
     fs.writeFileSync(RUNTIME_PATH, JSON.stringify({ sources: merged }, null, 2));
     try { fs.chmodSync(RUNTIME_PATH, 0o600); } catch {}
-  } catch (e) { console.warn('addSources: runtime file not saved:', e.message); }
-  for (const id of Object.keys(newSources || {})) {
+  } catch (e) {
+    console.warn("addSources: runtime file not saved:", e.message);
+  }
+
+  for (const id of Object.keys(clean)) {
     health.delete(id);
-    const p = pools.get(id); if (p) { try { p.end().catch(() => {}); } catch {} pools.delete(id); }
+    const p = pools.get(id);
+    if (p) { try { p.end().catch(() => {}); } catch {} pools.delete(id); }
   }
   return Object.keys(merged);
 }
@@ -132,33 +174,65 @@ export function getSource(id) {
     user: s.user,
     password: s.password,
     note: s.note || '',
+    ssl: s.ssl || null,
   };
+}
+
+const QUERY_TIMEOUT_MS = Number(process.env.MARIADB_QUERY_TIMEOUT_MS || 10000);
+
+function cooldownForError(reason) {
+  const r = String(reason || "");
+  if (/max_updates_per_hour|max_connections_per_hour|max_queries_per_hour|exceeded.*resource/i.test(r)) return 60 * 60 * 1000;
+  if (/query timeout|connect timeout/i.test(r)) return 5 * 60 * 1000;
+  return 30 * 60 * 1000;
 }
 
 export async function withSource(id, fn) {
   const s = getSource(id);
-  if (!s) throw new Error('unknown mariadb source: ' + id);
+  if (!s) throw new Error("unknown mariadb source: " + id);
   if (isSourceDisabled(id)) {
     const h = health.get(id);
-    throw new Error('source disabled: ' + id + ' — ' + (h?.reason || 'cooldown'));
+    throw new Error("source disabled: " + id + " — " + (h?.reason || "cooldown"));
   }
   const pool = getPool(id);
   let conn;
   try {
-    conn = await pool.getConnection();
+    conn = await Promise.race([
+      pool.getConnection(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("connect timeout " + QUERY_TIMEOUT_MS + "ms")), QUERY_TIMEOUT_MS))
+    ]);
   } catch (e) {
-    if (isLockError(e)) markSourceDisabled(id, String(e.message || e));
-    throw e;
-  }
-  try {
-    return await fn(conn, s);
-  } catch (e) {
-    if (isLockError(e)) {
-      markSourceDisabled(id, String(e.message || e));
-      try { conn.destroy(); conn = null; } catch {}
+    const msg = String(e.message || e);
+    if (isLockError(e) || /connect timeout/i.test(msg)) {
+      markSourceDisabled(id, msg, cooldownForError(msg));
     }
     throw e;
+  }
+
+  let timer = null;
+  const timeoutPromise = new Promise((_, rej) => {
+    timer = setTimeout(() => {
+      try { conn.destroy(); } catch {}
+      rej(new Error("query timeout " + QUERY_TIMEOUT_MS + "ms"));
+    }, QUERY_TIMEOUT_MS);
+    if (timer.unref) timer.unref();
+  });
+
+  const fnPromise = fn(conn, s);
+  fnPromise.catch(() => {});
+
+  try {
+    return await Promise.race([fnPromise, timeoutPromise]);
+  } catch (e) {
+    const msg = String(e.message || e);
+    if (isLockError(e) || /query timeout/i.test(msg)) {
+      markSourceDisabled(id, msg, cooldownForError(msg));
+    }
+    try { conn.destroy(); } catch {}
+    conn = null;
+    throw e;
   } finally {
+    if (timer) clearTimeout(timer);
     if (conn) { try { conn.release(); } catch {} }
   }
 }

@@ -19,3 +19,6 @@ node_modules/
 pools.json
 mariadb-sources.json
 mariadb-sources.b64
+*.bak
+*.bak.*
+*.bak.[0-9]*

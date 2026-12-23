@@ -41,16 +41,16 @@ async function putDoc(cid, collection, doc, useMariaDb) {
 
 export async function syncRigPlatform(cid, link, { useMariaDb = true } = {}) {
   const result = { at: new Date().toISOString(), cid, useMariaDb: Boolean(useMariaDb && listSourceIds().length), appInstalled: null, doctypes: {}, total: 0, errors: 0 };
-  try { await erpRequest(link, '/api/resource/Rig?limit_page_length=1&fields=%5B%22name%22%5D'); result.appInstalled = true; }
+  try { await erpRequest(link, "/api/resource/Rig?limit_page_length=1&fields=%5B%22name%22%5D"); result.appInstalled = true; }
   catch (e) { result.appInstalled = false; result.appError = String(e.message || e).slice(0, 200); }
 
-  for (const dt of RIG_DOCTYPES) {
-    let count = 0;
-    let error = null;
+  const LIMIT = Number(process.env.ERP_SYNC_CONCURRENCY || 4);
+  const tasks = RIG_DOCTYPES.map((dt) => async () => {
+    let count = 0, error = null;
     try {
       let start = 0;
       for (;;) {
-        const fields = encodeURIComponent(JSON.stringify(['*']));
+        const fields = encodeURIComponent(JSON.stringify(["*"]));
         const res = await erpRequest(link, `/api/resource/${encodeURIComponent(dt.doctype)}?limit_page_length=500&limit_start=${start}&fields=${fields}`);
         const rows = res?.data || [];
         for (const row of rows) {
@@ -63,13 +63,20 @@ export async function syncRigPlatform(cid, link, { useMariaDb = true } = {}) {
         start += 500;
         if (start > 5000) break;
       }
-    } catch (e) {
-      error = String(e.message || e).slice(0, 200);
-    }
+    } catch (e) { error = String(e.message || e).slice(0, 200); }
     result.doctypes[dt.doctype] = error ? { count, ok: false, error } : { count, ok: true };
     result.total += count;
     if (error) result.errors++;
-  }
+  });
+
+  let idx = 0;
+  const runners = Array.from({ length: Math.min(LIMIT, tasks.length) }, async () => {
+    while (idx < tasks.length) {
+      const i = idx++;
+      await tasks[i]();
+    }
+  });
+  await Promise.all(runners);
   return result;
 }
 

@@ -5,7 +5,7 @@ import { insertShardRecord, isShardConfigured, loadShardData, readPoolsConfig, b
 import { withSource, listSourceIds, loadSources } from './mariadb-sources.mjs';
 import { ensureStageTable, stageKey } from './mariadb-bridge.mjs';
 import { shardUsage, drainAll } from './mariadb-shard.mjs';
-import { pickShard, ringInfo } from './mariadb-ring.mjs';
+import { pickShard, pickShardWithFallback, ringInfo } from './mariadb-ring.mjs';
 
 const TENANT = process.env.BRIDGE_TENANT || 'fiaid';
 const GENERATION = 1;
@@ -21,15 +21,22 @@ export async function unifiedPut(collection, doc, { tenant = TENANT, mirrorToSup
   const id = doc && (doc.id || doc.name);
   if (!id) throw new Error('doc.id or doc.name required');
   const idStr = String(id);
-  const shard = pickShard(tenant, collection, idStr);
-  await ensureStageTable(shard);
-  const payload = JSON.stringify({ ...doc, id: idStr });
-  await withSource(shard, async (conn) => {
-    await conn.query(
-      'INSERT INTO stage_docs (collection, id, doc) VALUES (?,?,?) ON DUPLICATE KEY UPDATE doc=VALUES(doc), updated_at=CURRENT_TIMESTAMP',
-      [stageKey(tenant, collection), idStr, payload]
-    );
-  });
+  const shard = pickShardWithFallback(tenant, collection, idStr);
+  let staged = false;
+  let stageError = null;
+  try {
+    await ensureStageTable(shard);
+    const payload = JSON.stringify({ ...doc, id: idStr });
+    await withSource(shard, async (conn) => {
+      await conn.query(
+        'INSERT INTO stage_docs (collection, id, doc) VALUES (?,?,?) ON DUPLICATE KEY UPDATE doc=VALUES(doc), updated_at=CURRENT_TIMESTAMP',
+        [stageKey(tenant, collection), idStr, payload]
+      );
+    });
+    staged = true;
+  } catch (e) {
+    stageError = String(e.message || e).slice(0, 200);
+  }
   let mirrored = false;
   if (mirrorToSupabase) {
     const store = routeStore(collection, idStr);
@@ -39,7 +46,7 @@ export async function unifiedPut(collection, doc, { tenant = TENANT, mirrorToSup
       mirrored = true;
     }
   }
-  return { id: idStr, collection, tenant, shard, mirrored };
+  return { id: idStr, collection, tenant, shard, staged, stageError, mirrored };
 }
 
 export async function unifiedGet(collection, id, { tenant = TENANT } = {}) {

@@ -149,7 +149,9 @@ export function buildPgConfig(storeCfg, max = 5) {
     database: storeCfg.db || 'postgres',
     ssl,
     max,
-    connectionTimeoutMillis: 8000
+    connectionTimeoutMillis: 8000,
+    query_timeout: 10000,
+    statement_timeout: 10000
   };
 }
 

@@ -38,7 +38,7 @@ export async function erpRequest(link, path, opts = {}) {
     method: opts.method || 'GET',
     headers,
     body: opts.body ? JSON.stringify(opts.body) : undefined,
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(15000),
   });
   const text = await res.text();
   let data = null;

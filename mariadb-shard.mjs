@@ -1,6 +1,6 @@
 import { withSource, listSourceIds, isSourceDisabled } from './mariadb-sources.mjs';
 import { ensureStageTable, pushSource, stageKey } from './mariadb-bridge.mjs';
-import { pickShard } from './mariadb-ring.mjs';
+import { pickShard, pickShardWithFallback } from './mariadb-ring.mjs';
 
 const THRESHOLD_MB = Number(process.env.MARIADB_SHARD_THRESHOLD_MB || 40);
 export { pickShard };
@@ -34,22 +34,20 @@ export async function putBatch(tenantOrCollection, collectionOrDocs, maybeDocs) 
     collection = collectionOrDocs;
     docs = maybeDocs;
   }
-  const shards = listSourceIds();
-  for (const s of shards) await ensureStageTable(s);
-
-  const sc = stageKey(tenant, collection);
+    const sc = stageKey(tenant, collection);
   const grouped = {};
   const errors = [];
   for (const d of docs || []) {
     const id = d && (d.id || d.name);
     if (!id) { errors.push({ error: 'missing id' }); continue; }
-    const shard = pickShard(tenant, collection, String(id));
+    const shard = pickShardWithFallback(tenant, collection, String(id));
     (grouped[shard] = grouped[shard] || []).push({ id: String(id), doc: d });
   }
 
   const byShard = {};
   for (const [shard, items] of Object.entries(grouped)) {
     try {
+      await ensureStageTable(shard);
       await withSource(shard, async (conn) => {
         for (const it of items) {
           await conn.query(
@@ -98,9 +96,7 @@ export async function ingestAndDrain(tenantOrCollection, collectionOrDocs, maybe
   const push = await putBatch(tenant, collection, docs);
   let drainRes = null;
   if (drain) {
-    const usage = await shardUsage();
-    const needDrain = usage.some((u) => !u.error && u.used_mb >= THRESHOLD_MB);
-    drainRes = await drainAll({ tenant, onlyOverThreshold: needDrain });
+    drainRes = await drainAll({ tenant, onlyOverThreshold: false });
   }
   return { push, drain: drainRes, threshold_mb: THRESHOLD_MB };
 }

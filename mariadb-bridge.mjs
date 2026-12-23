@@ -10,20 +10,27 @@ export function stageKey(tenant, collection) {
   return String(tenant || TENANT) + ':' + String(collection);
 }
 
+const stageEnsured = new Set();
 export async function ensureStageTable(sourceId) {
-  return withSource(sourceId, async (conn) => {
-    await conn.query(`
-      CREATE TABLE IF NOT EXISTS stage_docs (
-        collection VARCHAR(191) NOT NULL,
-        id VARCHAR(191) NOT NULL,
-        doc LONGTEXT NOT NULL,
-        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        PRIMARY KEY (collection, id),
-        KEY idx_updated_at (updated_at)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-    `);
-  });
+  if (stageEnsured.has(sourceId)) return;
+  try {
+    await withSource(sourceId, async (conn) => {
+      const [rows] = await conn.query("SHOW TABLES LIKE 'stage_docs'");
+      if (rows && rows.length > 0) return;
+      await conn.query(
+        'CREATE TABLE IF NOT EXISTS stage_docs (' +
+        'collection VARCHAR(191) NOT NULL, id VARCHAR(191) NOT NULL, doc LONGTEXT NOT NULL, ' +
+        'created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, ' +
+        'updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, ' +
+        'PRIMARY KEY (collection, id), KEY idx_updated_at (updated_at)' +
+        ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+      );
+    });
+    stageEnsured.add(sourceId);
+  } catch (e) {
+    stageEnsured.delete(sourceId);
+    throw e;
+  }
 }
 
 export async function stageCounts(sourceId, { tenant = null } = {}) {
@@ -65,6 +72,16 @@ export async function pushSource(sourceId, { tenant = null, wipe = false, dryRun
   if (!getSource(sourceId)) throw new Error('unknown source: ' + sourceId);
   await ensureStageTable(sourceId);
   const result = { source: sourceId, pushed: 0, failed: 0, skipped: 0, collections: {}, tenants: {}, wiped: false, dryRun };
+  try {
+    const [[cnt]] = await withSource(sourceId, async (conn) => {
+      const params = tenant ? [tenant + ':%'] : [];
+      return conn.query('SELECT COUNT(*) AS n FROM stage_docs' + (tenant ? ' WHERE collection LIKE ?' : ''), params);
+    });
+    if (Number(cnt && cnt.n) === 0) {
+      result.empty = true;
+      return result;
+    }
+  } catch {}
 
   const whereTenant = tenant ? ' AND collection LIKE ?' : '';
   const tenantParam = tenant ? [tenant + ':%'] : [];

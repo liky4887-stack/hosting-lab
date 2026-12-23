@@ -136,30 +136,30 @@ export async function handleBridge(req, res, url, ctx) {
   const p = url.pathname;
 
   if (p === '/api/bridge/mariadb' && req.method === 'GET') {
-    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    const _okRead = Boolean(ctx?.owner) || (ctx?.apiKey && (ctx.apiKey.scopes || []).includes('read'));
+    if (!_okRead) return json(res, 401, { error: 'unauthorized' });
     const ids = listSourceIds();
     const results = await testAllSources();
     const byId = Object.fromEntries(results.map(r => [r.id, r]));
     const sources = ids.map(id => {
       const s = getSource(id);
-      return {
-        id,
-        label: s.label,
-        host: s.host,
-        port: s.port,
-        database: s.database,
-        user: s.user,
-        status: byId[id],
-      };
+      const st = byId[id] || {};
+      return { id, label: s.label, status: {
+        ok: st.ok, ms: st.ms, version: st.version,
+        used_mb: st.used_mb, tables: st.tables,
+        error: st.error, disabled: st.disabled
+      } };
     });
     return json(res, 200, { sources });
   }
 
   if (p.startsWith('/api/bridge/mariadb/') && p.endsWith('/ping') && req.method === 'GET') {
-    if (!ctx?.owner) return json(res, 401, { error: 'unauthorized' });
+    const _okRead = Boolean(ctx?.owner) || (ctx?.apiKey && (ctx.apiKey.scopes || []).includes('read'));
+    if (!_okRead) return json(res, 401, { error: 'unauthorized' });
     const id = p.slice('/api/bridge/mariadb/'.length, -'/ping'.length);
     const r = await testSource(id);
-    return json(res, r.ok ? 200 : 502, r);
+    const safe = r ? { id: r.id, ok: r.ok, ms: r.ms, version: r.version, error: r.error, disabled: r.disabled } : r;
+    return json(res, safe?.ok ? 200 : 502, safe);
   }
 
   if (p === '/api/bridge/status' && req.method === 'GET') {
