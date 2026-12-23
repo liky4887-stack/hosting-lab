@@ -66,3 +66,24 @@ test('Private diagnostics distinguish fixed failure stages without changing publ
   assert.equal(mount.diagnostics().counts.completed,1);
  }finally{server.closeAllConnections();server.close();}
 });
+
+test('exactly twelve distinct names can be configured without weakening the three-name rollout or read boundary',async()=>{
+ const key=randomBytes(32).toString('base64url'),tenant='fixture-tenant',origin='https://erp.fixture.invalid';
+ const names=Array.from({length:12},(_,i)=>`Fixture Rig ${i+1}`);
+ const env={RIG_PRIVATE_ORIGIN_ENABLE:'1',RIG_PRIVATE_RIG_NAMES:'',RIG_PRIVATE_TENANT:tenant,RIG_PRIVATE_ERP_ORIGIN:origin,RIG_PRIVATE_ORIGIN_KEY:key};
+ const seen=[];
+ const make=list=>createRigProtectedNodeMount({env:{...env,RIG_PRIVATE_RIG_NAMES:'uri:'+list.map(encodeURIComponent).join(',')},publicOrigin:'https://host.fixture.invalid',getErpLink:async()=>({site_url:origin,api_key:'fixture-key',api_secret:'fixture-secret'}),request:async(u,options)=>{
+  const name=decodeURIComponent(u.pathname.split('/').at(-1));
+  seen.push([options.method,name]);return Response.json({data:{doctype:'Rig',name,rig_name:name}});
+ }});
+ const full=make(names);assert.equal(full.diagnostics().config,'ready');
+ assert.equal(make(names.slice(0,3)).diagnostics().config,'ready');
+ for(const invalid of [names.slice(0,11),[...names,'Fixture Rig 13'],[...names.slice(0,11),names[0]]])assert.equal(make(invalid).diagnostics().config,'allowlist_invalid');
+ const server=http.createServer(full);server.listen(0,'127.0.0.1');await once(server,'listening');
+ const read=name=>fetch(`http://127.0.0.1:${server.address().port}${rigIdentityPath}`,{method:'POST',headers:{authorization:`Bearer ${key}`,'content-type':'application/json'},body:JSON.stringify({tenant,point:'p01',doctype:'Rig',name})});
+ try{
+  const last=await read(names[11]);assert.equal(last.status,200);assert.deepEqual(await last.json(),{doctype:'Rig',name:names[11],rig_name:names[11]});
+  const unknown=await read('Fixture Rig 13');assert.equal(unknown.status,404);await unknown.text();
+  assert.deepEqual(seen,[['GET',names[11]]]);
+ }finally{server.closeAllConnections();server.close();}
+});

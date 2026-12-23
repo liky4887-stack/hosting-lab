@@ -38,7 +38,7 @@ export function createRigProtectedNodeMount({env, publicOrigin, getErpLink, requ
     if(typeof raw!=='string'||!raw)throw Error();
     config='allowlist_invalid';
     const list=parseAllowlist(raw);
-    if(!Array.isArray(list)||list.length!==3||!list.every(validRigIdentityName)||new Set(list).size!==3)throw Error();
+    if(!Array.isArray(list)||![3,12].includes(list.length)||!list.every(validRigIdentityName)||new Set(list).size!==list.length)throw Error();
     config='erp_settings_invalid';
     const broker = createHostingRigIdentityBroker({tenant:env.RIG_PRIVATE_TENANT,erpOrigin:env.RIG_PRIVATE_ERP_ORIGIN,exactNames:list,getErpLink,request,mark});
     config='transport_key_or_origin_invalid';
