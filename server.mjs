@@ -19,6 +19,7 @@ import { page, loginPage, dashboardPage, companyPage, erpPage } from './views.mj
 import { getErpLink, saveErpLink, syncErp, daysLeft, trialState, countSynced } from './erp.mjs';
 import { handleBridge, attachUpgradeProxy } from './bridge.mjs';
 import { startSyncBot } from './sync-bot.mjs';
+import { createRigProtectedNodeMount, rigIdentityPath } from './rig-origin-node-mount.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.SERVER_PORT || process.env.PORT) || 7300;
@@ -260,6 +261,7 @@ function parseStoreForm(f, oldCfg, requirePass) {
 }
 
 // ---------- server ----------
+const rigOrigin = createRigProtectedNodeMount({env:process.env, publicOrigin:PUBLIC_ORIGIN, getErpLink});
 const server = http.createServer(async (req, res) => {
   try {
     res.setHeader('x-content-type-options', 'nosniff');
@@ -269,6 +271,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://' + ALLOWED_HOST);
 
     if (req.method === 'GET' && url.pathname === '/healthz') return json(res, 200, { ok: true });
+    if (url.pathname === rigIdentityPath) return await rigOrigin(req,res);
     if (req.method === 'POST') { const origin = req.headers.origin; if (origin && origin !== PUBLIC_ORIGIN) return plain(res, 403, 'مصدر الطلب غير مصرح'); }
 
     if (url.pathname === '/session/login' && req.method === 'GET') { if (currentSession(req)) return redirect(res, '/'); return html(res, 200, loginPage()); }
