@@ -354,7 +354,7 @@ const server = http.createServer(async (req, res) => {
     const owner = session.role === 'owner';
 
     if (owner && url.pathname === '/diag/db' && req.method === 'GET') {
-      const out = { checkedAt: new Date().toISOString(), publicMode: PUBLIC_MODE, stateInDb: stateEnabled() };
+      const out = { checkedAt: new Date().toISOString(), publicMode: PUBLIC_MODE, stateInDb: stateEnabled(), rigOrigin: rigOrigin.diagnostics() };
       try { const reg = await readRegistry(); out.registry = { ok: true, companies: Object.keys(reg.companies || {}).length }; } catch (e) { out.registry = { ok: false, error: e.message }; }
       return json(res, 200, out);
     }
