@@ -1,7 +1,7 @@
 name: Hosting Lab checks
 on:
   push:
-    branches: ['main', 'feat/tenant-operations', 'feat/provider-status-monitor', 'feat/recovery-worker', 'feat/rig-private-bridge-release', 'fix/rig-hosting-prototype-startup', 'feat/rig-exact-twelve-identity-mount']
+    branches: ['main', 'feat/tenant-operations', 'feat/provider-status-monitor', 'feat/recovery-worker', 'feat/rig-private-bridge-release', 'fix/rig-hosting-prototype-startup', 'feat/rig-exact-twelve-identity-mount', 'feat/rig-superintendent-archive-origin']
   pull_request:
     branches: ['main']
 permissions:
