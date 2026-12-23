@@ -6,6 +6,7 @@ import {createRigAppCodeReadService} from './rig-app-code-read-service.mjs';
 import {createRigAppCodePrivateTransport} from './rig-app-code-private-transport.mjs';
 import {createRigPostgresAppRegistry} from './rig-postgres-app-registry.mjs';
 import {createRigMemberViewResolver} from './rig-member-views.mjs';
+import {issuedLoginRoles,loginOnlyWorkspace} from './rig-issued-role-workspaces.mjs';
 const report=(status,error)=>Response.json(error?{error}:{ok:true},{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
 const staffOrigin='https://rig-panels.internal';
 const ownerOrigin='https://rig-owner-enrollment.internal';
@@ -31,16 +32,21 @@ function createEnrollmentStore({tenant,pool}){
  * Owner principal is pinned out of band. Auth callbacks cannot rely on unverified headers,
  * a caller-provided member label, a role cookie, or the person's existing staff code.
  */
-export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifications,runtimePool,privateRegistry,indexKey,erpOrigin,readCredential,request,readExact,now,authenticateStaffTransport,roleWorkspaces=false,archiveSlots=[],readArchive}={}){
+export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifications,runtimePool,privateRegistry,indexKey,erpOrigin,readCredential,request,readExact,now,authenticateStaffTransport,roleWorkspaces=false,loginOnlyRoles=[],archiveSlots=[],readArchive}={}){
  if(typeof authenticateStaffTransport!=='function')throw new Error('Private staff receiver is not configured.');
  const validatedManifest=structuredClone(manifest);
  checkRigEnrollmentManifest({manifest:validatedManifest,profiles, classifications});
+ if(!Array.isArray(loginOnlyRoles)||new Set(loginOnlyRoles).size!==loginOnlyRoles.length||loginOnlyRoles.some(role=>typeof role!=='string'||!Object.hasOwn(issuedLoginRoles,role)||profiles.some(p=>p.identity===role||p.role===role)))throw Error('Invalid login-only profile.');
+ const noGrantRoles=new Set(loginOnlyRoles);
  const bindings=new Map(structuredClone(profiles).map(p=>[p.identity,p.role]));
+ for(const role of noGrantRoles){bindings.set(role,role);validatedManifest.members.push({identity:role,viewOnly:true,grants:[]});}
+
  const grants=createRigMemberViewResolver({tenant,...validatedManifest,requireExactItems:true});
  const approvedArchiveSlots=new Set(Array.isArray(archiveSlots)&&archiveSlots.length<=3&&archiveSlots.every(s=>Number.isInteger(s)&&s>=1&&s<=12)?archiveSlots:[]);
  const readWorkspace=roleWorkspaces===true?async ({tenant:requested,actor,slots})=>{
   if(requested!==tenant||actor?.tenant!==tenant||!bindings.has(actor.identity))return null;
   const role=bindings.get(actor.identity),views=[];
+  if(noGrantRoles.has(actor.identity))return {version:1,role,views:loginOnlyWorkspace(role)};
   if(role==='superintendent'){
    const rows=slots.map(k=>({title:`Rig slot ${String(k).padStart(2,'0')}`}));
    views.push({key:'fleet',state:rows.length?'ready':'empty',rows});

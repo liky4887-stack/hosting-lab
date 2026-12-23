@@ -1,6 +1,7 @@
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {createIsolatedRigAuthState} from './auth-sqlite.mjs';
 import {notFound} from './service-config.mjs';
+import {issuedLoginRoles} from '../../rig-issued-role-workspaces.mjs';
 const tenantOK=t=>typeof t==='string'&&/^[a-z][a-z0-9-]{1,39}$/.test(t);
 export class RigAuthSqliteObject extends DurableObject {
  constructor(ctx,env){super(ctx,env);if(!tenantOK(env.RIG_REGISTRY_TENANT))throw Error('Rig auth storage unavailable');this.state=createIsolatedRigAuthState({tenant:env.RIG_REGISTRY_TENANT,sql:ctx.storage.sql,transaction:op=>ctx.storage.transactionSync(op)});}
@@ -36,6 +37,14 @@ export class RigAuthIssued001Enrollment extends WorkerEntrypoint {
  adoptIssued001(q){
   if(q?.tenant!==this.env.RIG_REGISTRY_TENANT||q.record?.tenant!==q.tenant||q.record?.identity!=='operation-manager')return 'conflict';
   return object(this.env).adopt({tenant:q.tenant,record:q.record,operator:'issued-001-first-use'});
+ }
+}
+// Receiver-only first-use adoption for the fixed remaining issued roles; this
+// provides no registry read, general enrollment, disable, or credential rotation.
+export class RigAuthIssuedRoleEnrollment extends WorkerEntrypoint {
+ adoptIssuedRole(q){
+  if(q?.tenant!==this.env.RIG_REGISTRY_TENANT||q.record?.tenant!==q.tenant||!Object.hasOwn(issuedLoginRoles,q.record?.identity))return 'conflict';
+  return object(this.env).adopt({tenant:q.tenant,record:q.record,operator:'issued-role-first-use'});
  }
 }
 export default {fetch:notFound};
