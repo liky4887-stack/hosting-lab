@@ -31,4 +31,11 @@ export class RigAuthEnrollment extends WorkerEntrypoint {
  adopt(q){return object(this.env).adopt(q);}
  disable(q){return object(this.env).disable(q);}
 }
+// No general enrollment, rotation or disable method on this fixed-role binding.
+export class RigAuthIssued001Enrollment extends WorkerEntrypoint {
+ adoptIssued001(q){
+  if(q?.tenant!==this.env.RIG_REGISTRY_TENANT||q.record?.tenant!==q.tenant||q.record?.identity!=='operation-manager')return 'conflict';
+  return object(this.env).adopt({tenant:q.tenant,record:q.record,operator:'issued-001-first-use'});
+ }
+}
 export default {fetch:notFound};

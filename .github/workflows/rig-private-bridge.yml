@@ -1,7 +1,7 @@
 name: Private Rig bridge
 on:
   push:
-    branches: [feat/rig-private-bridge-release, main, 'feat/rig-exact-twelve-identity-mount', 'feat/rig-superintendent-archive-origin']
+    branches: [feat/rig-private-bridge-release, main, 'feat/rig-exact-twelve-identity-mount', 'feat/rig-superintendent-archive-origin', 'feat/rig-001-read-only-workspace']
   pull_request:
     branches: [main]
 permissions:

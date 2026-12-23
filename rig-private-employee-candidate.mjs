@@ -56,6 +56,7 @@ export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifi
     }
    }
   }
+  if(role==='operation-manager'&&actor.identity==='operation-manager'&&slots.length===0)views.push({key:'tasks',state:'not_connected',rows:[]});
   return {version:1,role,views};
  }:undefined;
  const registry=privateRegistry??createRigPostgresAppRegistry({tenant,pool:runtimePool,indexKey,initialEnrollmentOnly:true});
