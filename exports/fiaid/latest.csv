@@ -35,7 +35,7 @@ doctype,collection,id
 
 # Daily Report -> rig_daily_report
 doctype,collection,id,name,owner,creation,modified,modified_by,docstatus,idx,rig,report_date,report_number,well_name,operator_company,contractor_company,toolpusher,tour,tour_start,tour_end,hours_contractor_dp,hours_operator_dp,hours_without_dp,hours_standby,total_daywork,days_since_lta,payload,signed_by,signer_role,operator_rep_name,app_build,fingerprint,client_id,reopen_reason,amended_from,_source,_updatedAt
-Daily Report,rig_daily_report,1,1,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:24.012602,2026-12-22 00:55:24.012602,lamo.sk.ha.lil@gmail.com,0,0,Rig 01,2026-12-21,,,,,,Tour 1,2026-12-21 06:00:00,2026-12-21 18:00:00,0,0,0,0,0,0,,,Company man,,,,,,,shard:fb03,"""2026-12-23T12:22:50.000Z"""
+Daily Report,rig_daily_report,1,1,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:24.012602,2026-12-22 00:55:24.012602,lamo.sk.ha.lil@gmail.com,0,0,Rig 01,2026-12-21,,,,,,Tour 1,2026-12-21 06:00:00,2026-12-21 18:00:00,0,0,0,0,0,0,,,Company man,,,,,,,shard:fb03,"""2026-12-23T12:23:50.000Z"""
 
 # HSE Incident -> rig_hse_incident
 doctype,collection,id
@@ -52,28 +52,28 @@ doctype,collection,id
 # Repair Log -> rig_repair_log
 doctype,collection,id,name,owner,creation,modified,modified_by,docstatus,idx,repair_date,rig,equipment,downtime_hours,repair_cost,part_code,repair_note,_source,_updatedAt
 Repair Log,rig_repair_log,4,4,lamo.sk.ha.lil@gmail.com,2026-12-23 14:20:26.224939,2026-12-23 14:20:26.224939,lamo.sk.ha.lil@gmail.com,0,0,2026-01-08,Rig 11,Caterpillar D399 engine #4 (S/N 35B4390),0,0,,"Annual inspection recorded an oil leak under the wheel hub. The history records replacement of the leaking assembly, opening the oil sump to inspect the engine internals, and cleaning/checking the radiator.
-Source: ENGINE RIG FB11 (4).docx; Archive SHA-256 9ea3b4c43bcca99cab2a7e7e764506cb5c87f6d2a4df4019c80354a7bf3e5d06; historical event 2026-01-08. The source does not state downtime or cost.",shard:fb01,"""2026-12-23T12:22:52.000Z"""
+Source: ENGINE RIG FB11 (4).docx; Archive SHA-256 9ea3b4c43bcca99cab2a7e7e764506cb5c87f6d2a4df4019c80354a7bf3e5d06; historical event 2026-01-08. The source does not state downtime or cost.",shard:fb01,"""2026-12-23T12:23:52.000Z"""
 Repair Log,rig_repair_log,3,3,lamo.sk.ha.lil@gmail.com,2026-12-23 14:20:21.816907,2026-12-23 14:20:21.816907,lamo.sk.ha.lil@gmail.com,0,0,2025-01-10,Rig 11,Caterpillar D399 engine #4 (S/N 35B4390),0,0,,"Engine inspection found exhaust smoke and injector faults. The history records replacement of fuel injectors and the Woodward control, work on fuel seals and both turbochargers, and post-maintenance engine calibration and shutdown checks.
-Source: ENGINE RIG FB11 (4).docx; Archive SHA-256 9ea3b4c43bcca99cab2a7e7e764506cb5c87f6d2a4df4019c80354a7bf3e5d06; historical event 2025-01-10. The source does not state downtime or cost.",shard:fb04,"""2026-12-23T12:22:51.000Z"""
+Source: ENGINE RIG FB11 (4).docx; Archive SHA-256 9ea3b4c43bcca99cab2a7e7e764506cb5c87f6d2a4df4019c80354a7bf3e5d06; historical event 2025-01-10. The source does not state downtime or cost.",shard:fb04,"""2026-12-23T12:23:52.000Z"""
 Repair Log,rig_repair_log,2,2,lamo.sk.ha.lil@gmail.com,2026-12-23 14:20:17.185480,2026-12-23 14:20:17.185480,lamo.sk.ha.lil@gmail.com,0,0,2025-02-05,Rig 11,Caterpillar D399 engine #3 (S/N 35B6009),0,0,,"Engine inspection found broken piston rings in cylinders 1 and 13. The history records replacement of affected cylinder and piston assemblies and intake/exhaust valve parts; turbocharger, cooling and shutdown-system work and post-maintenance checks were also recorded.
-Source: ENGINE RIG FB11 (3).docx; Archive SHA-256 dcef686bbcd5d50aa62ab27317c6d7e01c08a93da52267b15f9b4dd0aecf3197; historical event 2025-02-05. The source does not state downtime or cost.",shard:fb04,"""2026-12-23T12:22:51.000Z"""
+Source: ENGINE RIG FB11 (3).docx; Archive SHA-256 dcef686bbcd5d50aa62ab27317c6d7e01c08a93da52267b15f9b4dd0aecf3197; historical event 2025-02-05. The source does not state downtime or cost.",shard:fb04,"""2026-12-23T12:23:52.000Z"""
 Repair Log,rig_repair_log,1,1,lamo.sk.ha.lil@gmail.com,2026-12-23 14:19:51.021392,2026-12-23 14:19:51.021392,lamo.sk.ha.lil@gmail.com,0,0,2025-01-17,Rig 11,Caterpillar D399 engine #2 (S/N 35B02875),0,0,,"Engine inspection identified corroded chambers and failed injectors, a clogged oil cooler, and a failed diesel transfer pump. The history records replacement of those components, oil/water seals, and subsequent pressure and shutdown checks.
-Source: ENGINE RIG 11(2).docx; Archive SHA-256 184f26df0ef7e06d6f977eaa8d077ca3d7437baca4bc5186bac62d00a00a0491; historical event 2025-01-17. The source does not state downtime or cost.",shard:fb04,"""2026-12-23T12:22:51.000Z"""
+Source: ENGINE RIG 11(2).docx; Archive SHA-256 184f26df0ef7e06d6f977eaa8d077ca3d7437baca4bc5186bac62d00a00a0491; historical event 2025-01-17. The source does not state downtime or cost.",shard:fb04,"""2026-12-23T12:23:51.000Z"""
 
 # Rig -> rig_rig
 doctype,collection,id,name,owner,creation,modified,modified_by,docstatus,idx,rig_name,current_status,rig_type,location,is_pilot_rig,maintenance_company,maintenance_warehouse,maintenance_expense_account,maintenance_cost_center,_source,_updatedAt
-Rig,rig_rig,Rig 12,Rig 12,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:57.948972,2026-12-23 14:05:24.839605,lamo.sk.ha.lil@gmail.com,0,0,Rig 12,Unspecified,,,0,,,,,shard:fb01,"""2026-12-23T12:22:53.000Z"""
-Rig,rig_rig,Rig 11,Rig 11,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:56.059619,2026-12-23 14:05:21.242858,lamo.sk.ha.lil@gmail.com,0,0,Rig 11,Unspecified,,,0,,,,,shard:fb03,"""2026-12-23T12:22:53.000Z"""
-Rig,rig_rig,Rig 10,Rig 10,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:54.248734,2026-12-23 14:05:18.650427,lamo.sk.ha.lil@gmail.com,0,0,Rig 10,Unspecified,,,0,,,,,shard:fb04,"""2026-12-23T12:22:53.000Z"""
-Rig,rig_rig,Rig 09,Rig 09,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:52.491721,2026-12-23 14:05:15.916689,lamo.sk.ha.lil@gmail.com,0,0,Rig 09,Unspecified,,,0,,,,,shard:fb01,"""2026-12-23T12:22:53.000Z"""
-Rig,rig_rig,Rig 08,Rig 08,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:50.732948,2026-12-23 14:05:13.298829,lamo.sk.ha.lil@gmail.com,0,0,Rig 08,Unspecified,,,0,,,,,shard:fb04,"""2026-12-23T12:22:53.000Z"""
-Rig,rig_rig,Rig 07,Rig 07,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:48.989484,2026-12-23 14:05:10.637710,lamo.sk.ha.lil@gmail.com,0,0,Rig 07,Unspecified,,,0,,,,,shard:fb02,"""2026-12-23T12:22:53.000Z"""
-Rig,rig_rig,Rig 06,Rig 06,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:47.105543,2026-12-23 14:05:08.014027,lamo.sk.ha.lil@gmail.com,0,0,Rig 06,Unspecified,,,0,,,,,shard:fb03,"""2026-12-23T12:22:52.000Z"""
-Rig,rig_rig,Rig 05,Rig 05,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:45.354902,2026-12-23 14:05:05.295801,lamo.sk.ha.lil@gmail.com,0,0,Rig 05,Unspecified,,,0,,,,,shard:fb01,"""2026-12-23T12:22:52.000Z"""
-Rig,rig_rig,Rig 04,Rig 04,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:43.574841,2026-12-23 14:05:02.712556,lamo.sk.ha.lil@gmail.com,0,0,Rig 04,Unspecified,,,0,,,,,shard:fb02,"""2026-12-23T12:22:52.000Z"""
-Rig,rig_rig,Rig 03,Rig 03,lamo.sk.ha.lil@gmail.com,2026-12-22 01:41:21.266582,2026-12-22 01:41:21.266582,lamo.sk.ha.lil@gmail.com,0,0,Rig 03,Operating,Land,,1,,,,,shard:fb01,"""2026-12-23T12:22:52.000Z"""
-Rig,rig_rig,Rig 02,Rig 02,lamo.sk.ha.lil@gmail.com,2026-12-22 01:38:55.930747,2026-12-22 01:38:55.930747,lamo.sk.ha.lil@gmail.com,0,0,Rig 02,Operating,Land,,1,,,,,shard:fb04,"""2026-12-23T12:22:52.000Z"""
-Rig,rig_rig,Rig 01,Rig 01,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:05.477119,2026-12-22 00:55:05.477119,lamo.sk.ha.lil@gmail.com,0,0,Rig 01,Operating,Land,Offline,0,,,,,shard:fb03,"""2026-12-23T12:22:52.000Z"""
+Rig,rig_rig,Rig 12,Rig 12,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:57.948972,2026-12-23 14:05:24.839605,lamo.sk.ha.lil@gmail.com,0,0,Rig 12,Unspecified,,,0,,,,,shard:fb01,"""2026-12-23T12:23:53.000Z"""
+Rig,rig_rig,Rig 11,Rig 11,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:56.059619,2026-12-23 14:05:21.242858,lamo.sk.ha.lil@gmail.com,0,0,Rig 11,Unspecified,,,0,,,,,shard:fb03,"""2026-12-23T12:23:53.000Z"""
+Rig,rig_rig,Rig 10,Rig 10,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:54.248734,2026-12-23 14:05:18.650427,lamo.sk.ha.lil@gmail.com,0,0,Rig 10,Unspecified,,,0,,,,,shard:fb04,"""2026-12-23T12:23:53.000Z"""
+Rig,rig_rig,Rig 09,Rig 09,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:52.491721,2026-12-23 14:05:15.916689,lamo.sk.ha.lil@gmail.com,0,0,Rig 09,Unspecified,,,0,,,,,shard:fb01,"""2026-12-23T12:23:53.000Z"""
+Rig,rig_rig,Rig 08,Rig 08,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:50.732948,2026-12-23 14:05:13.298829,lamo.sk.ha.lil@gmail.com,0,0,Rig 08,Unspecified,,,0,,,,,shard:fb04,"""2026-12-23T12:23:53.000Z"""
+Rig,rig_rig,Rig 07,Rig 07,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:48.989484,2026-12-23 14:05:10.637710,lamo.sk.ha.lil@gmail.com,0,0,Rig 07,Unspecified,,,0,,,,,shard:fb02,"""2026-12-23T12:23:53.000Z"""
+Rig,rig_rig,Rig 06,Rig 06,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:47.105543,2026-12-23 14:05:08.014027,lamo.sk.ha.lil@gmail.com,0,0,Rig 06,Unspecified,,,0,,,,,shard:fb03,"""2026-12-23T12:23:53.000Z"""
+Rig,rig_rig,Rig 05,Rig 05,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:45.354902,2026-12-23 14:05:05.295801,lamo.sk.ha.lil@gmail.com,0,0,Rig 05,Unspecified,,,0,,,,,shard:fb01,"""2026-12-23T12:23:52.000Z"""
+Rig,rig_rig,Rig 04,Rig 04,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:43.574841,2026-12-23 14:05:02.712556,lamo.sk.ha.lil@gmail.com,0,0,Rig 04,Unspecified,,,0,,,,,shard:fb02,"""2026-12-23T12:23:52.000Z"""
+Rig,rig_rig,Rig 03,Rig 03,lamo.sk.ha.lil@gmail.com,2026-12-22 01:41:21.266582,2026-12-22 01:41:21.266582,lamo.sk.ha.lil@gmail.com,0,0,Rig 03,Operating,Land,,1,,,,,shard:fb01,"""2026-12-23T12:23:52.000Z"""
+Rig,rig_rig,Rig 02,Rig 02,lamo.sk.ha.lil@gmail.com,2026-12-22 01:38:55.930747,2026-12-22 01:38:55.930747,lamo.sk.ha.lil@gmail.com,0,0,Rig 02,Operating,Land,,1,,,,,shard:fb04,"""2026-12-23T12:23:52.000Z"""
+Rig,rig_rig,Rig 01,Rig 01,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:05.477119,2026-12-22 00:55:05.477119,lamo.sk.ha.lil@gmail.com,0,0,Rig 01,Operating,Land,Offline,0,,,,,shard:fb03,"""2026-12-23T12:23:52.000Z"""
 
 # Rig Hours Entry -> rig_rig_hours_entry
 doctype,collection,id
