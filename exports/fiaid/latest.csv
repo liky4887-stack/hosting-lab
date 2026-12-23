@@ -54,9 +54,9 @@ doctype,collection,id
 
 # Rig -> rig_rig
 doctype,collection,id,name,owner,creation,modified,modified_by,docstatus,idx,rig_name,current_status,rig_type,location,is_pilot_rig,maintenance_company,maintenance_warehouse,maintenance_expense_account,maintenance_cost_center,_source,_updatedAt
-Rig,rig_rig,Rig 03,Rig 03,lamo.sk.ha.lil@gmail.com,2026-12-22 01:41:21.266582,2026-12-22 01:41:21.266582,lamo.sk.ha.lil@gmail.com,0,0,Rig 03,Operating,Land,,1,,,,,shard:fb01,"""2026-12-23T00:34:26.000Z"""
-Rig,rig_rig,Rig 02,Rig 02,lamo.sk.ha.lil@gmail.com,2026-12-22 01:38:55.930747,2026-12-22 01:38:55.930747,lamo.sk.ha.lil@gmail.com,0,0,Rig 02,Operating,Land,,1,,,,,shard:fb04,"""2026-12-23T00:34:26.000Z"""
-Rig,rig_rig,Rig 01,Rig 01,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:05.477119,2026-12-22 00:55:05.477119,lamo.sk.ha.lil@gmail.com,0,0,Rig 01,Operating,Land,Offline,0,,,,,shard:fb03,"""2026-12-23T00:34:25.000Z"""
+Rig,rig_rig,Rig 03,Rig 03,lamo.sk.ha.lil@gmail.com,2026-12-22 01:41:21.266582,2026-12-22 01:41:21.266582,lamo.sk.ha.lil@gmail.com,0,0,Rig 03,Operating,Land,,1,,,,,shard:fb01,"""2026-12-23T00:35:24.000Z"""
+Rig,rig_rig,Rig 02,Rig 02,lamo.sk.ha.lil@gmail.com,2026-12-22 01:38:55.930747,2026-12-22 01:38:55.930747,lamo.sk.ha.lil@gmail.com,0,0,Rig 02,Operating,Land,,1,,,,,supabase:store-4,
+Rig,rig_rig,Rig 01,Rig 01,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:05.477119,2026-12-22 00:55:05.477119,lamo.sk.ha.lil@gmail.com,0,0,Rig 01,Operating,Land,Offline,0,,,,,supabase:store-3,
 
 # Rig Hours Entry -> rig_rig_hours_entry
 doctype,collection,id
