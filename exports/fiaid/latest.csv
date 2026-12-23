@@ -211,7 +211,7 @@ Controlled Document,rig_controlled_document,111m6bpv3q,0,Rig 06,111m6bpv3q,lamo.
 Controlled Document,rig_controlled_document,50ubuh3tjf,0,Rig 06,50ubuh3tjf,lamo.sk.ha.lil@gmail.com,Rig 06 PMS checklist | HOOK | 2026-07-15,2026-12-23 17:20:39.565557,Inspection report,2026-12-23 17:20:47.101437,Not stated in source,0,lamo.sk.ha.lil@gmail.com,,/private/files/rig-06-9f511dc7a9b5d1c55f.docx,0,supabase:store-4,
 Controlled Document,rig_controlled_document,b0rb7jd5m7,0,Rig 06,b0rb7jd5m7,lamo.sk.ha.lil@gmail.com,Rig 06 PMS checklist | GEAR BOX | 2026-07-20,2026-12-23 17:20:29.901959,Inspection report,2026-12-23 17:20:36.716727,Not stated in source,0,lamo.sk.ha.lil@gmail.com,,/private/files/rig-06-063a3393b3d59ea1bd.docx,0,supabase:store-5,
 Controlled Document,rig_controlled_document,90oa68as00,0,Rig 06,90oa68as00,lamo.sk.ha.lil@gmail.com,Rig 06 PMS checklist | FUEL TRANSFER PUMP | 2026-07-25,2026-12-23 17:20:20.227692,Inspection report,2026-12-23 17:20:27.021837,Not stated in source,0,lamo.sk.ha.lil@gmail.com,,/private/files/rig-06-49a02f9f44ff929b34.docx,0,supabase:store-3,
-Controlled Document,rig_controlled_document,00jv900fml,1,Rig 06,00jv900fml,lamo.sk.ha.lil@gmail.com,Rig 06 PMS checklist | FORKLIFT | 2026-07-12,2026-12-23 17:20:06.385314,Inspection report,2026-12-23 17:20:17.132155,Not stated in source,0,lamo.sk.ha.lil@gmail.com,,/private/files/rig-06-1d281a539f00a84efb.docx,0,shard:fb02,"""2026-12-23T20:36:49.000Z"""
+Controlled Document,rig_controlled_document,00jv900fml,1,Rig 06,00jv900fml,lamo.sk.ha.lil@gmail.com,Rig 06 PMS checklist | FORKLIFT | 2026-07-12,2026-12-23 17:20:06.385314,Inspection report,2026-12-23 17:20:17.132155,Not stated in source,0,lamo.sk.ha.lil@gmail.com,,/private/files/rig-06-1d281a539f00a84efb.docx,0,shard:fb02,"""2026-12-23T20:37:49.000Z"""
 Controlled Document,rig_controlled_document,203j0ntu90,0,Rig 06,203j0ntu90,lamo.sk.ha.lil@gmail.com,Rig 06 PMS checklist | DRILLER REMOTE CONTROL | 2026-07-23,2026-12-23 17:19:13.990298,Inspection report,2026-12-23 17:19:21.088772,Not stated in source,0,lamo.sk.ha.lil@gmail.com,,/private/files/rig-06-276e5ad7e57b2b6e6b.docx,0,supabase:store-2,
 Controlled Document,rig_controlled_document,e00hh0b2n8,0,Rig 06,e00hh0b2n8,lamo.sk.ha.lil@gmail.com,Rig 06 PMS checklist | DRILLER CONSOLE | 2026-07-16,2026-12-23 17:19:04.197798,Inspection report,2026-12-23 17:19:10.968931,Not stated in source,0,lamo.sk.ha.lil@gmail.com,,/private/files/rig-06-47da09a8d1298a1da3.docx,0,supabase:store-4,
 Controlled Document,rig_controlled_document,dvt8t99de3,0,Rig 06,dvt8t99de3,lamo.sk.ha.lil@gmail.com,Rig 06 PMS checklist | DRAWWORKS | 2026-07-11,2026-12-23 17:18:53.670458,Inspection report,2026-12-23 17:19:00.728426,Not stated in source,0,lamo.sk.ha.lil@gmail.com,,/private/files/rig-06-df9f9bab003f05073f.docx,0,supabase:store-4,
@@ -569,8 +569,8 @@ doctype,collection,id
 doctype,collection,id
 
 # Daily Report -> rig_daily_report
-doctype,collection,id,name,owner,creation,modified,modified_by,docstatus,idx,rig,report_date,report_number,well_name,operator_company,contractor_company,toolpusher,tour,tour_start,tour_end,hours_contractor_dp,hours_operator_dp,hours_without_dp,hours_standby,total_daywork,days_since_lta,payload,signed_by,signer_role,operator_rep_name,app_build,fingerprint,client_id,reopen_reason,amended_from,_source,_updatedAt
-Daily Report,rig_daily_report,1,1,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:24.012602,2026-12-22 00:55:24.012602,lamo.sk.ha.lil@gmail.com,0,0,Rig 01,2026-12-21,,,,,,Tour 1,2026-12-21 06:00:00,2026-12-21 18:00:00,0,0,0,0,0,0,,,Company man,,,,,,,shard:fb03,"""2026-12-23T20:36:50.000Z"""
+doctype,collection,id,idx,rig,name,tour,owner,payload,creation,modified,tour_end,app_build,client_id,docstatus,signed_by,well_name,toolpusher,tour_start,fingerprint,modified_by,report_date,signer_role,amended_from,hours_standby,reopen_reason,report_number,total_daywork,days_since_lta,hours_without_dp,operator_company,hours_operator_dp,operator_rep_name,contractor_company,hours_contractor_dp,_source
+Daily Report,rig_daily_report,1,0,Rig 01,1,Tour 1,lamo.sk.ha.lil@gmail.com,,2026-12-22 00:55:24.012602,2026-12-22 00:55:24.012602,2026-12-21 18:00:00,,,0,,,,2026-12-21 06:00:00,,lamo.sk.ha.lil@gmail.com,2026-12-21,Company man,,0,,,0,0,0,,0,,,0,supabase:store-4
 
 # HSE Incident -> rig_hse_incident
 doctype,collection,id
@@ -596,19 +596,19 @@ Repair Log,rig_repair_log,1,0,Rig 11,1,lamo.sk.ha.lil@gmail.com,2026-12-23 14:19
 Source: ENGINE RIG 11(2).docx; Archive SHA-256 184f26df0ef7e06d6f977eaa8d077ca3d7437baca4bc5186bac62d00a00a0491; historical event 2025-01-17. The source does not state downtime or cost.",0,supabase:store-1
 
 # Rig -> rig_rig
-doctype,collection,id,idx,name,owner,creation,location,modified,rig_name,rig_type,docstatus,modified_by,is_pilot_rig,current_status,maintenance_company,maintenance_warehouse,maintenance_cost_center,maintenance_expense_account,_source,_updatedAt
-Rig,rig_rig,Rig 12,0,Rig 12,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:57.948972,,2026-12-23 14:05:24.839605,Rig 12,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-5,
-Rig,rig_rig,Rig 11,1,Rig 11,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:56.059619,,2026-12-23 14:05:21.242858,Rig 11,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-4,
-Rig,rig_rig,Rig 10,0,Rig 10,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:54.248734,,2026-12-23 14:05:18.650427,Rig 10,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-3,
-Rig,rig_rig,Rig 09,4,Rig 09,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:52.491721,,2026-12-23 14:05:15.916689,Rig 09,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-1,
-Rig,rig_rig,Rig 08,0,Rig 08,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:50.732948,,2026-12-23 14:05:13.298829,Rig 08,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-5,
-Rig,rig_rig,Rig 07,0,Rig 07,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:48.989484,,2026-12-23 14:05:10.637710,Rig 07,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-4,
-Rig,rig_rig,Rig 06,110,Rig 06,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:47.105543,,2026-12-23 14:05:08.014027,Rig 06,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-3,
-Rig,rig_rig,Rig 05,0,Rig 05,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:45.354902,,2026-12-23 14:05:05.295801,Rig 05,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-2,
-Rig,rig_rig,Rig 04,0,Rig 04,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:43.574841,,2026-12-23 14:05:02.712556,Rig 04,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-1,
-Rig,rig_rig,Rig 03,0,Rig 03,lamo.sk.ha.lil@gmail.com,2026-12-22 01:41:21.266582,,2026-12-22 01:41:21.266582,Rig 03,Land,0,lamo.sk.ha.lil@gmail.com,1,Operating,,,,,supabase:store-5,
-Rig,rig_rig,Rig 02,0,Rig 02,lamo.sk.ha.lil@gmail.com,2026-12-22 01:38:55.930747,,2026-12-22 01:38:55.930747,Rig 02,Land,0,lamo.sk.ha.lil@gmail.com,1,Operating,,,,,supabase:store-4,
-Rig,rig_rig,Rig 01,0,Rig 01,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:05.477119,Offline,2026-12-22 00:55:05.477119,Rig 01,Land,0,lamo.sk.ha.lil@gmail.com,0,Operating,,,,,shard:fb03,"""2026-12-23T20:36:51.000Z"""
+doctype,collection,id,idx,name,owner,creation,location,modified,rig_name,rig_type,docstatus,modified_by,is_pilot_rig,current_status,maintenance_company,maintenance_warehouse,maintenance_cost_center,maintenance_expense_account,_source
+Rig,rig_rig,Rig 12,0,Rig 12,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:57.948972,,2026-12-23 14:05:24.839605,Rig 12,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-5
+Rig,rig_rig,Rig 11,1,Rig 11,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:56.059619,,2026-12-23 14:05:21.242858,Rig 11,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-4
+Rig,rig_rig,Rig 10,0,Rig 10,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:54.248734,,2026-12-23 14:05:18.650427,Rig 10,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-3
+Rig,rig_rig,Rig 09,4,Rig 09,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:52.491721,,2026-12-23 14:05:15.916689,Rig 09,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-1
+Rig,rig_rig,Rig 08,0,Rig 08,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:50.732948,,2026-12-23 14:05:13.298829,Rig 08,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-5
+Rig,rig_rig,Rig 07,0,Rig 07,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:48.989484,,2026-12-23 14:05:10.637710,Rig 07,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-4
+Rig,rig_rig,Rig 06,110,Rig 06,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:47.105543,,2026-12-23 14:05:08.014027,Rig 06,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-3
+Rig,rig_rig,Rig 05,0,Rig 05,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:45.354902,,2026-12-23 14:05:05.295801,Rig 05,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-2
+Rig,rig_rig,Rig 04,0,Rig 04,lamo.sk.ha.lil@gmail.com,2026-12-23 13:46:43.574841,,2026-12-23 14:05:02.712556,Rig 04,,0,lamo.sk.ha.lil@gmail.com,0,Unspecified,,,,,supabase:store-1
+Rig,rig_rig,Rig 03,0,Rig 03,lamo.sk.ha.lil@gmail.com,2026-12-22 01:41:21.266582,,2026-12-22 01:41:21.266582,Rig 03,Land,0,lamo.sk.ha.lil@gmail.com,1,Operating,,,,,supabase:store-5
+Rig,rig_rig,Rig 02,0,Rig 02,lamo.sk.ha.lil@gmail.com,2026-12-22 01:38:55.930747,,2026-12-22 01:38:55.930747,Rig 02,Land,0,lamo.sk.ha.lil@gmail.com,1,Operating,,,,,supabase:store-4
+Rig,rig_rig,Rig 01,0,Rig 01,lamo.sk.ha.lil@gmail.com,2026-12-22 00:55:05.477119,Offline,2026-12-22 00:55:05.477119,Rig 01,Land,0,lamo.sk.ha.lil@gmail.com,0,Operating,,,,,supabase:store-3
 
 # Rig Hours Entry -> rig_rig_hours_entry
 doctype,collection,id
