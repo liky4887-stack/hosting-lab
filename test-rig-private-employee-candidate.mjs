@@ -73,7 +73,7 @@ test('isolated PostgreSQL validates operator-only enrollment, exact role project
   const shared={tenant,...f,indexKey:Buffer.alloc(32,7)};
   const endpoint=createPrivateRigOwnerEnrollment({...shared,enrollmentPool,approvedOwner:owner,authenticateOwner:r=>ownerOK.has(r)?{verified:true,tenant,principal:owner}:deniedOwners.has(r)?{verified:true,tenant:'wrong-tenant',principal:owner}:null});
   const erpOrigin='https://fixture-native.invalid';
-  const receiver=createPrivateRigStaffReceiver({...shared,runtimePool,erpOrigin,authenticateStaffTransport:r=>staffOK.has(r)?{allowed:true,source:'fixture-verified-edge'}:null,
+  const receiver=createPrivateRigStaffReceiver({...shared,runtimePool,erpOrigin,roleWorkspaces:true,authenticateStaffTransport:r=>staffOK.has(r)?{allowed:true,source:'fixture-verified-edge'}:null,
    readCredential:({tenant:t})=>({tenant:t,erpOrigin,apiKey:'fixture_key_only',apiSecret:'fixture_secret_only'}),
    request:(url,opts)=>{assert.equal(opts.method,'GET');assert.equal(url.origin,erpOrigin);const [, , ,doc,name]=url.pathname.split('/').map(decodeURIComponent);connectorReads.push({doc,name});const slot=Number(name.split(' ').at(-1));return Response.json({data:{doctype:doc,name,rig:`Fixture Rig ${slot}`,incident_kind:'Fixture safety category',headline:'Fixture analytic count',repair_note:'Fixture repair summary',interval_hours:56,secret:'do not serialize'}});}});
   const trustedApply={};
@@ -118,7 +118,11 @@ test('isolated PostgreSQL validates operator-only enrollment, exact role project
   assert.equal((await receiver(via('/session/code','POST',{code:code(5)}))).status,401);
   const token=async n=>{const r=await receiver(via('/session/code','POST',{code:code(n)}));assert.equal(r.status,200,await r.clone().text());return (await r.json()).opaqueSession;};
   const m=await token(1),s=await token(2),me=await token(3),e=await token(4);
-  assert.deepEqual((await (await receiver(via('/slots','GET',null,m))).json()).slots,list);
+  const managerRoster=await (await receiver(via('/slots','GET',null,m))).json();
+  assert.deepEqual(managerRoster.slots,list);
+  assert.deepEqual(managerRoster.workspace,{version:1,role:'operation-manager',views:[]});
+  const scopeOff=await (await receiver(via('/slots','GET',null,e))).json();
+  assert.deepEqual(scopeOff.workspace,{version:1,role:'electrician',views:[]});
   assert.deepEqual((await (await receiver(via('/slots','GET',null,s))).json()).slots,[1]);
   assert.equal((await receiver(via('/slots/2/panels/p16','GET',null,s))).status,404);
   assert.equal((await receiver(via('/slots/1/panels/p16','GET',null,m))).status,404);

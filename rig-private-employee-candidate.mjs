@@ -31,12 +31,22 @@ function createEnrollmentStore({tenant,pool}){
  * Owner principal is pinned out of band. Auth callbacks cannot rely on unverified headers,
  * a caller-provided member label, a role cookie, or the person's existing staff code.
  */
-export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifications,runtimePool,privateRegistry,indexKey,erpOrigin,readCredential,request,readExact,now,authenticateStaffTransport}={}){
+export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifications,runtimePool,privateRegistry,indexKey,erpOrigin,readCredential,request,readExact,now,authenticateStaffTransport,roleWorkspaces=false}={}){
  if(typeof authenticateStaffTransport!=='function')throw new Error('Private staff receiver is not configured.');
  const validatedManifest=structuredClone(manifest);
  checkRigEnrollmentManifest({manifest:validatedManifest,profiles, classifications});
+ const bindings=new Map(structuredClone(profiles).map(p=>[p.identity,p.role]));
+ const readWorkspace=roleWorkspaces===true?async ({tenant:requested,actor,slots})=>{
+  if(requested!==tenant||actor?.tenant!==tenant||!bindings.has(actor.identity))return null;
+  const role=bindings.get(actor.identity),views=[];
+  if(role==='superintendent'){
+   const rows=slots.map(k=>({title:`Rig slot ${String(k).padStart(2,'0')}`}));
+   views.push({key:'fleet',state:rows.length?'ready':'empty',rows});
+  }
+  return {version:1,role,views};
+ }:undefined;
  const registry=privateRegistry??createRigPostgresAppRegistry({tenant,pool:runtimePool,indexKey,initialEnrollmentOnly:true});
- const staff=createRigAppCodePrivateTransport({service:createRigAppCodeReadService({tenant,manifest:validatedManifest,registry,erpOrigin,readCredential,request,readExact,now}),authenticateCaller:authenticateStaffTransport});
+ const staff=createRigAppCodePrivateTransport({service:createRigAppCodeReadService({tenant,manifest:validatedManifest,registry,erpOrigin,readCredential,request,readExact,readWorkspace,now}),authenticateCaller:authenticateStaffTransport});
  return async req=>{
   const u=new URL(req.url);
   if(u.origin!==staffOrigin||!/^\/v1\/(?:slots(?:\/.*)?|session\/(?:code|logout))$/.test(u.pathname))return report(404,'not_found');
