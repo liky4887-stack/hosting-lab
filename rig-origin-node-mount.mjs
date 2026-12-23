@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { createHostingRigIdentityBroker, validRigIdentityName } from './rig-hosting-exact-read.mjs';
 import { createRigPrivateOriginHandler } from './rig-private-origin-http.mjs';
 import { createHostingRigArchiveReader } from './rig-hosting-archive-read.mjs';
+import { createHostingRigWorkspaceReader } from './rig-hosting-workspace-read.mjs';
 
 // Fixed coarse labels only. Never record payloads, headers, or environment values.
 const stages=['header_missing','key_rejected','key_accepted','scope_rejected','link_unavailable','link_origin_mismatch','erp_credential_invalid','erp_access_denied','erp_not_found','erp_non_success','erp_response_invalid','erp_request_failed','completed'];
@@ -47,7 +48,11 @@ export function createRigProtectedNodeMount({env, publicOrigin, getErpLink, requ
     if(env.RIG_PRIVATE_ARCHIVE_ENABLE==='1'){
       try{archive=createHostingRigArchiveReader({tenant:env.RIG_PRIVATE_TENANT,erpOrigin:env.RIG_PRIVATE_ERP_ORIGIN,exactNames:list,getErpLink,request,mark});}catch{/* Preserve the existing identity read when archive configuration fails. */}
     }
-    const scopedBroker=Object.freeze({readExact:q=>q?.point==='archive-v1'&&archive?archive(q):broker.readExact(q)});
+    let workspaces=null;
+    if(env.RIG_PRIVATE_WORKSPACES_ENABLE==='1'){
+      try{workspaces=createHostingRigWorkspaceReader({tenant:env.RIG_PRIVATE_TENANT,erpOrigin:env.RIG_PRIVATE_ERP_ORIGIN,exactNames:list,projectScope:env.RIG_PRIVATE_PROJECT_SCOPE_JSON,getErpLink,request});}catch{/* An unwired role source does not disable identity or archive. */}
+    }
+    const scopedBroker=Object.freeze({readExact:q=>q?.point==='archive-v1'&&archive?archive(q):q?.point==='workspace-v1'&&workspaces?workspaces(q):broker.readExact(q)});
     handler = createRigPrivateOriginHandler({broker:scopedBroker,key:env.RIG_PRIVATE_ORIGIN_KEY,origin:fixed,mark});
     config='ready';
   } catch { handler = null; }

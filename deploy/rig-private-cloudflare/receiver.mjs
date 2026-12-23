@@ -23,7 +23,8 @@ export class RigPrivateStaffReceiver extends WorkerEntrypoint {
    const raw=this.env.RIG_ARCHIVE_PILOT_SLOTS;
    const archiveSlots=typeof raw==='string'&&/^(?:[1-9]|1[0-2])(?:,(?:[1-9]|1[0-2])){0,2}$/.test(raw)?raw.split(',').map(Number):[];
    const readArchive=archiveSlots.length&&typeof connector.readArchive==='function'?q=>connector.readArchive(q):undefined;
-   const receive=createPrivateRigStaffReceiver({...workspace.cfg,privateRegistry:issued.registry,loginOnlyRoles:issued.loginOnlyRoles,roleWorkspaces:true,archiveSlots,readArchive,readExact:q=>connector.readExact(q),
+   const readWorkspaceData=this.env.RIG_NATIVE_WORKSPACES_ENABLE==='1'&&typeof connector.readWorkspace==='function'?q=>connector.readWorkspace(q):undefined;
+   const receive=createPrivateRigStaffReceiver({...workspace.cfg,privateRegistry:issued.registry,loginOnlyRoles:issued.loginOnlyRoles,roleWorkspaces:true,archiveSlots,readArchive,readWorkspaceData,readExact:q=>connector.readExact(q),
     authenticateStaffTransport:r=>r===req?{allowed:true,source:'rig-worker-binding'}:null});
    return receive(req);
   }catch{return unavailable();}

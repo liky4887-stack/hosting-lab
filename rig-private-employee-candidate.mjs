@@ -7,6 +7,7 @@ import {createRigAppCodePrivateTransport} from './rig-app-code-private-transport
 import {createRigPostgresAppRegistry} from './rig-postgres-app-registry.mjs';
 import {createRigMemberViewResolver} from './rig-member-views.mjs';
 import {issuedLoginRoles,loginOnlyWorkspace} from './rig-issued-role-workspaces.mjs';
+import {nativeWorkspaceViews,workspaceRole,safeNativeWorkspace} from './rig-workspace-projection.mjs';
 const report=(status,error)=>Response.json(error?{error}:{ok:true},{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
 const staffOrigin='https://rig-panels.internal';
 const ownerOrigin='https://rig-owner-enrollment.internal';
@@ -32,7 +33,7 @@ function createEnrollmentStore({tenant,pool}){
  * Owner principal is pinned out of band. Auth callbacks cannot rely on unverified headers,
  * a caller-provided member label, a role cookie, or the person's existing staff code.
  */
-export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifications,runtimePool,privateRegistry,indexKey,erpOrigin,readCredential,request,readExact,now,authenticateStaffTransport,roleWorkspaces=false,loginOnlyRoles=[],archiveSlots=[],readArchive}={}){
+export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifications,runtimePool,privateRegistry,indexKey,erpOrigin,readCredential,request,readExact,now,authenticateStaffTransport,roleWorkspaces=false,loginOnlyRoles=[],archiveSlots=[],readArchive,readWorkspaceData}={}){
  if(typeof authenticateStaffTransport!=='function')throw new Error('Private staff receiver is not configured.');
  const validatedManifest=structuredClone(manifest);
  checkRigEnrollmentManifest({manifest:validatedManifest,profiles, classifications});
@@ -46,6 +47,10 @@ export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifi
  const readWorkspace=roleWorkspaces===true?async ({tenant:requested,actor,slots})=>{
   if(requested!==tenant||actor?.tenant!==tenant||!bindings.has(actor.identity))return null;
   const role=bindings.get(actor.identity),views=[];
+  if(typeof readWorkspaceData==='function'&&actor.identity===role&&workspaceRole(role)&&(role==='operation-manager'||noGrantRoles.has(actor.identity))){
+   try{const data=safeNativeWorkspace(await readWorkspaceData({tenant,role}),role);if(data)return data;}catch{/* A failed source is not empty. */}
+   return {version:1,role,views:nativeWorkspaceViews[role].map(key=>({key,state:'unavailable',rows:[]}))};
+  }
   if(noGrantRoles.has(actor.identity))return {version:1,role,views:loginOnlyWorkspace(role)};
   if(role==='superintendent'){
    const rows=slots.map(k=>({title:`Rig slot ${String(k).padStart(2,'0')}`}));
