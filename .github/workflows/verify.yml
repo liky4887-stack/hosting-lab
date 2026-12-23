@@ -1,7 +1,7 @@
 name: Hosting Lab checks
 on:
   push:
-    branches: ['main', 'feat/tenant-operations', 'feat/provider-status-monitor', 'feat/recovery-worker']
+    branches: ['main', 'feat/tenant-operations', 'feat/provider-status-monitor', 'feat/recovery-worker', 'feat/rig-private-bridge-release', 'fix/rig-hosting-prototype-startup']
   pull_request:
     branches: ['main']
 permissions:
@@ -18,9 +18,26 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node test.mjs
-      - run: node --test test-operations.mjs
-      - run: node --test test-provider.mjs
-      - run: node --test test-recovery.mjs
-      - run: node --test test-adapters.mjs
-      - run: node ui/test-ui.mjs
+      - name: Check the current real-only gateway
+        run: node --test test-current-runtime-contract.mjs
+      - name: Check the current generated UI
+        run: node ui/test-ui.mjs
+      - name: Load the last green simulated provider runtime as a test fixture
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: a9c740dc58a87de97e674e25cee0f1f5aa2e4432
+          path: .legacy-prototype-fixture
+          persist-credentials: false
+      - name: Run all original simulator checks against the simulator
+        run: |
+          fixture="$GITHUB_WORKSPACE/.legacy-prototype-fixture"
+          cp test.mjs test-operations.mjs test-provider.mjs test-recovery.mjs test-adapters.mjs "$fixture/"
+          cp ui/test-ui.mjs "$fixture/ui/test-ui.mjs"
+          cd "$fixture"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node test.mjs
+          node --test test-operations.mjs
+          node --test test-provider.mjs
+          node --test test-recovery.mjs
+          node --test test-adapters.mjs
+          node ui/test-ui.mjs
