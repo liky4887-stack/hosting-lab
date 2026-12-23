@@ -31,17 +31,30 @@ function createEnrollmentStore({tenant,pool}){
  * Owner principal is pinned out of band. Auth callbacks cannot rely on unverified headers,
  * a caller-provided member label, a role cookie, or the person's existing staff code.
  */
-export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifications,runtimePool,privateRegistry,indexKey,erpOrigin,readCredential,request,readExact,now,authenticateStaffTransport,roleWorkspaces=false}={}){
+export function createPrivateRigStaffReceiver({tenant,manifest,profiles,classifications,runtimePool,privateRegistry,indexKey,erpOrigin,readCredential,request,readExact,now,authenticateStaffTransport,roleWorkspaces=false,archiveSlots=[],readArchive}={}){
  if(typeof authenticateStaffTransport!=='function')throw new Error('Private staff receiver is not configured.');
  const validatedManifest=structuredClone(manifest);
  checkRigEnrollmentManifest({manifest:validatedManifest,profiles, classifications});
  const bindings=new Map(structuredClone(profiles).map(p=>[p.identity,p.role]));
+ const grants=createRigMemberViewResolver({tenant,...validatedManifest,requireExactItems:true});
+ const approvedArchiveSlots=new Set(Array.isArray(archiveSlots)&&archiveSlots.length<=3&&archiveSlots.every(s=>Number.isInteger(s)&&s>=1&&s<=12)?archiveSlots:[]);
  const readWorkspace=roleWorkspaces===true?async ({tenant:requested,actor,slots})=>{
   if(requested!==tenant||actor?.tenant!==tenant||!bindings.has(actor.identity))return null;
   const role=bindings.get(actor.identity),views=[];
   if(role==='superintendent'){
    const rows=slots.map(k=>({title:`Rig slot ${String(k).padStart(2,'0')}`}));
    views.push({key:'fleet',state:rows.length?'ready':'empty',rows});
+   if(actor.identity==='superintendent'&&typeof readArchive==='function'&&approvedArchiveSlots.size){
+    const grantsForArchive=(await Promise.all(slots.filter(slot=>approvedArchiveSlots.has(slot)).map(slot=>grants.getApprovedSlot({tenant,actor,slot})))).filter(g=>g?.status==='linked'&&g.points.includes('p01'));
+    if(grantsForArchive.length){
+     try{
+      const pages=await Promise.all(grantsForArchive.map(async ({rig})=>({rig,rows:await readArchive({tenant,rig})})));
+      if(pages.some(({rig,rows})=>!Array.isArray(rows)||rows.length>8||rows.some(x=>x?.rig!==rig||!['pms','repair'].includes(x.kind)||typeof x.title!=='string'||x.title.length>120||!/^20\d\d-\d\d-\d\d$/.test(x.date))))throw Error();
+      const history=pages.flatMap(page=>page.rows).sort((a,b)=>b.date.localeCompare(a.date)).map(x=>({title:x.title,date:x.date,detail:x.rig,kind:x.kind}));
+      views.push({key:'maintenance',state:history.length?'ready':'empty',rows:history});
+     }catch{views.push({key:'maintenance',state:'unavailable',rows:[]});}
+    }
+   }
   }
   return {version:1,role,views};
  }:undefined;

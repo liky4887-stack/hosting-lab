@@ -2,6 +2,7 @@ import {WorkerEntrypoint} from 'cloudflare:workers';
 import {smallFrappeJson,projectExactRigFrappeDocument} from '../../rig-frappe-actor.mjs';
 import {scopedPanelSpecs} from '../../scoped-rig-panels.mjs';
 import {notFound} from './service-config.mjs';
+import {createRigNativeArchiveRelay} from './archive-connector.mjs';
 export function createRigNativeIdentityRelay({origin,key,tenant,request=fetch}={}){
  const fixed=new URL(origin);
  if(fixed.protocol!=='https:'||fixed.username||fixed.password||fixed.pathname!=='/'||fixed.search||fixed.hash||!/^[a-z][a-z0-9-]{1,39}$/.test(tenant??'')||!/^[A-Za-z0-9_-]{43,128}$/.test(key??''))throw Error('Private Rig connector is not configured');
@@ -16,6 +17,10 @@ export function createRigNativeIdentityRelay({origin,key,tenant,request=fetch}={
  };
 }
 export class RigNativeIdentityConnector extends WorkerEntrypoint {
+ async readArchive(q){
+  if(this.env.RIG_NATIVE_ARCHIVE_ENABLE!=='1')return null;
+  try{return await createRigNativeArchiveRelay({origin:this.env.RIG_PRIVATE_BACKEND_ORIGIN,key:this.env.RIG_PRIVATE_ORIGIN_KEY,tenant:this.env.RIG_REGISTRY_TENANT,request:typeof this.env.RIG_ORIGIN_TRANSPORT?.fetch==='function'?this.env.RIG_ORIGIN_TRANSPORT.fetch.bind(this.env.RIG_ORIGIN_TRANSPORT):fetch})(q);}catch{return null;}
+ }
  async readExact(q){
   try{return await createRigNativeIdentityRelay({origin:this.env.RIG_PRIVATE_BACKEND_ORIGIN,key:this.env.RIG_PRIVATE_ORIGIN_KEY,tenant:this.env.RIG_REGISTRY_TENANT,request:typeof this.env.RIG_ORIGIN_TRANSPORT?.fetch==='function'?this.env.RIG_ORIGIN_TRANSPORT.fetch.bind(this.env.RIG_ORIGIN_TRANSPORT):fetch})(q);}catch{return null;}
  }
