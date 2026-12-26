@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import { DB_STORES, routeStore } from './shard-format.mjs';
-import { insertShardRecord, isShardConfigured, loadShardData } from './pool-db.mjs';
+import { insertShardRecord, isShardConfigured, loadShardData, readShardRecord } from './pool-db.mjs';
 import { withSource, listSourceIds, getSource } from './mariadb-sources.mjs';
 
 const TENANT = process.env.BRIDGE_TENANT || 'fiaid';
@@ -68,10 +68,17 @@ export async function countSupabaseCollection(collection, tenant = TENANT) {
   return count;
 }
 
+function canon(v) {
+  if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
+  if (v && typeof v === 'object') return '{' + Object.keys(v).sort()
+    .map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+  return JSON.stringify(v);
+}
+
 export async function pushSource(sourceId, { tenant = null, wipe = false, dryRun = false, batchSize = 200 } = {}) {
   if (!getSource(sourceId)) throw new Error('unknown source: ' + sourceId);
   await ensureStageTable(sourceId);
-  const result = { source: sourceId, pushed: 0, failed: 0, skipped: 0, collections: {}, tenants: {}, wiped: false, dryRun };
+  const result = { source: sourceId, pushed: 0, failed: 0, skipped: 0, collections: {}, tenants: {}, wiped: false, deleted: 0, dryRun };
   try {
     const [[cnt]] = await withSource(sourceId, async (conn) => {
       const params = tenant ? [tenant + ':%'] : [];
@@ -118,20 +125,22 @@ export async function pushSource(sourceId, { tenant = null, wipe = false, dryRun
       }
       try {
         await insertShardRecord(n, rowTenant, GENERATION, realCollection, doc);
+        const { id, ...expected } = doc;
+        const saved = await readShardRecord(n, rowTenant, GENERATION, realCollection, id);
+        if (saved === null || canon(saved) !== canon(expected)) { result.failed++; continue; }
+        // Delete only this verified row, and only if nobody changed it meanwhile.
+        if (wipe) {
+          const del = 'DELETE FROM stage_docs WHERE collection=? AND id=? AND BINARY doc=BINARY ?';
+          const [res] = await withSource(sourceId, (c) => c.query(del, [row.collection, row.id, row.doc]));
+          result.deleted += res.affectedRows || 0;
+        }
         result.pushed++;
         result.collections[realCollection] = (result.collections[realCollection] || 0) + 1;
         result.tenants[rowTenant] = (result.tenants[rowTenant] || 0) + 1;
       } catch { result.failed++; }
     }
   }
-  if (!dryRun && wipe && result.failed === 0 && result.skipped === 0) {
-    await withSource(sourceId, async (conn) => {
-      if (tenant) await conn.query('DELETE FROM stage_docs WHERE collection LIKE ?', [tenant + ':%']);
-      else await conn.query('TRUNCATE TABLE stage_docs');
-      try { await conn.query('OPTIMIZE TABLE stage_docs'); } catch {}
-    });
-    result.wiped = true;
-  }
+  result.wiped = !dryRun && wipe && result.failed === 0 && result.skipped === 0;
   return result;
 }
 
