@@ -206,6 +206,12 @@ export async function insertShardRecord(n, cid, generation, collection, doc) {
   await pool.query('INSERT INTO store_' + n + '.records (tenant, generation, collection, id, data) VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT (tenant, generation, collection, id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()', [cid, generation, collection, id, JSON.stringify(rest)]);
 }
 
+export async function readShardRecord(n, cid, generation, collection, id) {
+  const q = 'SELECT data FROM store_' + n + '.records WHERE tenant=$1 AND generation=$2 AND collection=$3 AND id=$4';
+  const { rows } = await pgPool(cid, n).query(q, [cid, generation, collection, id]);
+  return rows[0]?.data ?? null;
+}
+
 export async function shardStamp(n, cid, generation) {
   const pool = pgPool(cid, n);
   await ensure(cid, n);
