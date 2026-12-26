@@ -19,6 +19,7 @@ import { page, loginPage, dashboardPage, companyPage, erpPage } from './views.mj
 import { getErpLink, saveErpLink, syncErp, daysLeft, trialState, countSynced } from './erp.mjs';
 import { handleBridge, attachUpgradeProxy } from './bridge.mjs';
 import { startSyncBot } from './sync-bot.mjs';
+import { flowPage } from './flow.mjs';
 import { createRigProtectedNodeMount, rigIdentityPath } from './rig-origin-node-mount.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -358,6 +359,8 @@ const server = http.createServer(async (req, res) => {
       try { const reg = await readRegistry(); out.registry = { ok: true, companies: Object.keys(reg.companies || {}).length }; } catch (e) { out.registry = { ok: false, error: e.message }; }
       return json(res, 200, out);
     }
+
+    if (owner && url.pathname === '/flow' && req.method === 'GET') return html(res, 200, await flowPage(url.searchParams));
 
     const erpPageMatch = url.pathname.match(/^\/companies\/([a-z0-9-]{1,40})\/erp\/?$/);
     if (erpPageMatch && req.method === 'GET') {
