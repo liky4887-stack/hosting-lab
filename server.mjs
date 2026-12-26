@@ -19,8 +19,7 @@ import { page, loginPage, dashboardPage, companyPage, erpPage } from './views.mj
 import { getErpLink, saveErpLink, syncErp, daysLeft, trialState, countSynced } from './erp.mjs';
 import { handleBridge, attachUpgradeProxy } from './bridge.mjs';
 import { startSyncBot } from './sync-bot.mjs';
-import { flowPage } from './flow.mjs';
-import { homePage, backupJson } from './home.mjs';
+import { companiesPage, homePage, backupJson } from './home.mjs';
 import { createRigProtectedNodeMount, rigIdentityPath } from './rig-origin-node-mount.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -361,9 +360,13 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, out);
     }
 
-    if (owner && url.pathname === '/flow' && req.method === 'GET') return html(res, 200, await flowPage(url.searchParams));
 
-    if (owner && url.pathname === '/' && req.method === 'GET') return html(res, 200, await homePage(url.searchParams));
+    if (owner && url.pathname === '/' && req.method === 'GET') return html(res, 200, companiesPage(Object.values((await readRegistry()).companies || {})));
+    const onePage = owner && req.method === 'GET' && url.pathname.match(/^\/companies\/([a-z0-9-]{1,40})(\/erp)?\/?$/);
+    if (onePage) {
+      if (!(await readRegistry()).companies[onePage[1]]) return redirect(res, '/');
+      return html(res, 200, await homePage(onePage[1], url.searchParams));
+    }
     if (owner && url.pathname === '/flow/backup' && req.method === 'GET') {
       return html(res, 200, await backupJson(url.searchParams), { 'content-type': 'application/json', 'content-disposition': 'attachment; filename="rig-backup.json"' });
     }
@@ -436,7 +439,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    if ((url.pathname === '/' || url.pathname === '/classic') && req.method === 'GET') {
+    if (url.pathname === '/' && req.method === 'GET') {
       if (!owner) return redirect(res, '/companies/' + encodeURIComponent(session.tenant));
       const reg = await readRegistry();
       const list = Object.values(reg.companies || {}).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
