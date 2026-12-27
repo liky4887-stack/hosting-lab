@@ -1,0 +1,16 @@
+import assert from 'node:assert';
+import { PGlite } from '@electric-sql/pglite';
+import { move } from './supa-move.mjs';
+const a = new PGlite(), b = new PGlite();
+await move(a, a, 1).catch(() => {});
+await move(a, a, 1);
+const put = (d, id, v) => d.query("INSERT INTO store_1.records VALUES ('t',1,'c',$1,$2::text::jsonb,now())", [id, JSON.stringify({ v })]);
+await put(a, 'x', 'one'); await put(a, 'y', 'two');
+assert.deepEqual(await move(a, b, 1), { rows: 2, added: 2, conflict: 0 });
+assert.deepEqual(await move(a, b, 1), { rows: 2, added: 0, conflict: 0 });
+await put(b, 'keep', 'new-only'); await put(a, 'z', 'old'); await put(b, 'z', 'newer');
+assert.deepEqual(await move(a, b, 1), { rows: 3, added: 0, conflict: 1 });
+const all = await b.query('SELECT id, data FROM store_1.records');
+assert.equal(all.rows.length, 4);
+assert.equal(all.rows.find(r => r.id === 'z').data.v, 'newer');
+console.log('TEST_OK');
